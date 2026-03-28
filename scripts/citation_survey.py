@@ -1,0 +1,182 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = [
+#     "httpx",
+# ]
+# ///
+"""Survey citing/referenced papers using OpenAlex API.
+
+Usage:
+  uv run citation_survey.py citing --doi 10.21468/SciPostPhys.9.4.048
+  uv run citation_survey.py citing --arxiv 2004.01015
+  uv run citation_survey.py refs --doi 10.21468/SciPostPhys.9.4.048
+  uv run citation_survey.py citing --doi 10.21468/SciPostPhys.9.4.048 --filter "kähler,variational principle"
+  uv run citation_survey.py citing --doi 10.21468/SciPostPhys.9.4.048 --output results.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from typing import Any
+
+import httpx
+
+BASE = "https://api.openalex.org"
+
+
+def resolve_openalex_id(client: httpx.Client, doi: str | None, arxiv_id: str | None, api_params: dict[str, str] | None = None) -> dict[str, Any]:
+    """Resolve a paper to its OpenAlex record."""
+    extra = api_params or {}
+    if doi:
+        r = client.get(f"{BASE}/works/https://doi.org/{doi}", params=extra)
+        r.raise_for_status()
+        return r.json()
+    if arxiv_id:
+        # Try direct filter
+        params = {"filter": f"ids.openalex:https://arxiv.org/abs/{arxiv_id}", "per-page": 1, **extra}
+        r = client.get(f"{BASE}/works", params=params)
+        if r.status_code == 200 and r.json().get("results"):
+            return r.json()["results"][0]
+        # Fallback: search
+        params = {"search": arxiv_id, "per-page": 5, **extra}
+        r = client.get(f"{BASE}/works", params=params)
+        r.raise_for_status()
+        results = r.json().get("results", [])
+        if results:
+            return results[0]
+    raise ValueError("Paper not found. Provide --doi or --arxiv.")
+
+
+def fetch_related_works(
+    client: httpx.Client,
+    openalex_id: str,
+    direction: str,
+    per_page: int = 200,
+    max_results: int = 2000,
+    api_params: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Fetch citing or referenced works."""
+    api_params = api_params or {}
+    results: list[dict[str, Any]] = []
+    cursor = "*"
+    max_pages = (max_results + per_page - 1) // per_page
+
+    if direction == "citing":
+        filter_key = f"cites:{openalex_id}"
+    elif direction == "refs":
+        filter_key = f"cited_by:{openalex_id}"
+    else:
+        raise ValueError(f"Unknown direction: {direction}")
+
+    for _ in range(max_pages):
+        params = {"filter": filter_key, "per-page": per_page, "cursor": cursor, **api_params}
+        r = client.get(f"{BASE}/works", params=params)
+        r.raise_for_status()
+        payload = r.json()
+        batch = payload.get("results", [])
+        results.extend(batch)
+        next_cursor = payload.get("meta", {}).get("next_cursor")
+        if not next_cursor or not batch or len(results) >= max_results:
+            break
+        cursor = next_cursor
+        time.sleep(0.15)
+
+    return results[:max_results]
+
+
+def abstract_from_inverted_index(inv: dict[str, list[int]] | None) -> str | None:
+    if not inv:
+        return None
+    words = sorted(((pos, tok) for tok, positions in inv.items() for pos in positions))
+    return " ".join(tok for _, tok in words)
+
+
+def to_record(work: dict[str, Any]) -> dict[str, Any]:
+    ids = work.get("ids") or {}
+    loc = work.get("primary_location") or {}
+    source = loc.get("source") or {}
+    authors = work.get("authorships") or []
+    author_names = [a.get("author", {}).get("display_name", "") for a in authors[:5]]
+    return {
+        "openalex_id": work.get("id"),
+        "doi": ids.get("doi"),
+        "title": work.get("title"),
+        "year": work.get("publication_year"),
+        "authors": author_names,
+        "journal": source.get("display_name"),
+        "cited_by_count": work.get("cited_by_count"),
+        "abstract": abstract_from_inverted_index(work.get("abstract_inverted_index")),
+    }
+
+
+def matches_filter(record: dict[str, Any], keywords: list[str]) -> bool:
+    text = f"{record.get('title', '')} {record.get('abstract', '')}".lower()
+    return any(kw.lower() in text for kw in keywords)
+
+
+def print_record(rec: dict[str, Any], verbose: bool = False) -> None:
+    authors_str = ", ".join(rec["authors"][:3])
+    if len(rec["authors"]) > 3:
+        authors_str += " et al."
+    print(f"  [{rec['year']}] {rec['title']}")
+    print(f"    {authors_str}")
+    print(f"    DOI: {rec['doi']}")
+    if verbose and isinstance(rec.get("abstract"), str):
+        print(f"    Abstract: {rec['abstract'][:300]}...")
+    print()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Survey citing/referenced papers via OpenAlex")
+    parser.add_argument("direction", choices=["citing", "refs"], help="citing: papers that cite this work. refs: references of this work")
+    parser.add_argument("--doi", help="DOI of the seed paper")
+    parser.add_argument("--arxiv", help="arXiv ID of the seed paper")
+    parser.add_argument("--filter", help="Comma-separated keywords to filter results by title/abstract")
+    parser.add_argument("--max-results", type=int, default=2000, help="Maximum number of results")
+    parser.add_argument("--output", help="Output file (JSON)")
+    parser.add_argument("--verbose", action="store_true", help="Show abstracts")
+    parser.add_argument("--api-key", help="OpenAlex API key (default: env OPENALEX_API_KEY)")
+    args = parser.parse_args()
+
+    if not args.doi and not args.arxiv:
+        parser.error("Provide --doi or --arxiv")
+
+    api_key = args.api_key or os.environ.get("OPENALEX_API_KEY")
+    api_params: dict[str, str] = {}
+    if api_key:
+        api_params["api_key"] = api_key
+
+    with httpx.Client(timeout=30.0) as client:
+        seed = resolve_openalex_id(client, args.doi, args.arxiv, api_params=api_params)
+        seed_id = seed["id"]
+        print(f"Seed: {seed.get('title')}")
+        print(f"  OpenAlex: {seed_id}")
+        print(f"  Cited by: {seed.get('cited_by_count')}")
+        print()
+
+        works = fetch_related_works(client, seed_id, args.direction, max_results=args.max_results, api_params=api_params)
+
+    records = [to_record(w) for w in works]
+
+    if args.filter:
+        keywords = [kw.strip() for kw in args.filter.split(",")]
+        records = [r for r in records if matches_filter(r, keywords)]
+        print(f"Filtered to {len(records)} papers matching: {keywords}\n")
+    else:
+        print(f"Total: {len(records)} papers\n")
+
+    for rec in records:
+        print_record(rec, verbose=args.verbose)
+
+    if args.output:
+        with open(args.output, "w") as f:
+            json.dump(records, f, ensure_ascii=False, indent=2)
+        print(f"Saved to {args.output}")
+
+
+if __name__ == "__main__":
+    main()

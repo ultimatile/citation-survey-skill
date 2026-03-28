@@ -1,0 +1,22 @@
+{
+  "name": "citation-survey",
+  "owner": {
+    "name": "ultimatile",
+    "email": "ultimatile@users.noreply.github.com"
+  },
+  "metadata": {
+    "description": "Survey citing or referenced papers for a given seed paper using OpenAlex API",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "citation-survey",
+      "description": "Survey citing/referenced papers using OpenAlex API. Find follow-up papers, references, or related literature for a paper identified by DOI or arXiv ID.",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./"
+      ]
+    }
+  ]
+}
