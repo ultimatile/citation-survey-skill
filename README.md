@@ -6,8 +6,11 @@ A [Claude Code](https://docs.anthropic.com/en/docs/claude-code) skill that finds
 
 ## Installation
 
-```bash
-claude mcp add-skill https://github.com/ultimatile/citation-survey-skill
+In Claude Code, run:
+
+```
+/plugin marketplace add ultimatile/citation-survey-skill
+/plugin install citation-survey@ultimatile-citation-survey-skill
 ```
 
 ## Usage
