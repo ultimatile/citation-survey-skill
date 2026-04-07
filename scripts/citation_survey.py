@@ -21,6 +21,7 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -39,8 +40,10 @@ def resolve_openalex_id(client: httpx.Client, doi: str | None, arxiv_id: str | N
         # Try direct filter
         params = {"filter": f"ids.openalex:https://arxiv.org/abs/{arxiv_id}", "per-page": 1, **extra}
         r = client.get(f"{BASE}/works", params=params)
-        if r.status_code == 200 and r.json().get("results"):
-            return r.json()["results"][0]
+        r.raise_for_status()
+        payload = r.json()
+        if payload.get("results"):
+            return payload["results"][0]
         # Fallback: search
         params = {"search": arxiv_id, "per-page": 5, **extra}
         r = client.get(f"{BASE}/works", params=params)
@@ -130,7 +133,7 @@ def print_record(rec: dict[str, Any], verbose: bool = False) -> None:
     print()
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Survey citing/referenced papers via OpenAlex")
     parser.add_argument("direction", choices=["citing", "refs"], help="citing: papers that cite this work. refs: references of this work")
     parser.add_argument("--doi", help="DOI of the seed paper")
@@ -140,12 +143,58 @@ def main() -> None:
     parser.add_argument("--output", help="Output file (JSON)")
     parser.add_argument("--verbose", action="store_true", help="Show abstracts")
     parser.add_argument("--api-key", help="OpenAlex API key (default: env OPENALEX_API_KEY)")
-    args = parser.parse_args()
+    parser.add_argument("--api-key-file", help="Read OpenAlex API key from a file")
+    return parser
 
+
+def load_api_key(args: argparse.Namespace) -> str | None:
+    if args.api_key and args.api_key_file:
+        raise ValueError("Use either --api-key or --api-key-file, not both.")
+    if args.api_key:
+        print(
+            "Warning: passing API keys on the command line can expose them in shell history and process lists. Prefer OPENALEX_API_KEY or --api-key-file.",
+            file=sys.stderr,
+        )
+        return args.api_key
+    if args.api_key_file:
+        api_key = Path(args.api_key_file).read_text(encoding="utf-8").strip()
+        if not api_key:
+            raise ValueError("API key file is empty.")
+        return api_key
+    return os.environ.get("OPENALEX_API_KEY")
+
+
+def endpoint_for_error(exc: httpx.HTTPError) -> str:
+    request = getattr(exc, "request", None)
+    if request is None or getattr(request, "url", None) is None:
+        return "api.openalex.org"
+    url = request.url
+    host = getattr(url, "host", None) or "api.openalex.org"
+    path = getattr(url, "path", None) or ""
+    return f"{host}{path}"
+
+
+def describe_http_error(exc: httpx.HTTPError) -> str:
+    endpoint = endpoint_for_error(exc)
+    if isinstance(exc, httpx.TimeoutException):
+        return f"Timed out while contacting OpenAlex ({endpoint}). Check your internet connection and try again."
+    if isinstance(exc, httpx.HTTPStatusError):
+        status_code = exc.response.status_code
+        if status_code in {401, 403}:
+            return "OpenAlex rejected the request. Check that your API key is valid."
+        if status_code == 429:
+            return "OpenAlex rate-limited the request. Wait and retry, or configure OPENALEX_API_KEY."
+        if status_code >= 500:
+            return f"OpenAlex is temporarily unavailable ({status_code} from {endpoint}). Try again later."
+        return f"OpenAlex returned HTTP {status_code} from {endpoint}."
+    return f"Could not reach OpenAlex ({endpoint}). Check your internet connection and try again."
+
+
+def run(args: argparse.Namespace) -> int:
     if not args.doi and not args.arxiv:
-        parser.error("Provide --doi or --arxiv")
+        raise ValueError("Provide --doi or --arxiv")
 
-    api_key = args.api_key or os.environ.get("OPENALEX_API_KEY")
+    api_key = load_api_key(args)
     api_params: dict[str, str] = {}
     if api_key:
         api_params["api_key"] = api_key
@@ -173,10 +222,27 @@ def main() -> None:
         print_record(rec, verbose=args.verbose)
 
     if args.output:
-        with open(args.output, "w") as f:
+        with open(args.output, "w", encoding="utf-8") as f:
             json.dump(records, f, ensure_ascii=False, indent=2)
         print(f"Saved to {args.output}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return run(args)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    except httpx.HTTPError as exc:
+        print(f"Error: {describe_http_error(exc)}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

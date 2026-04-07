@@ -52,7 +52,8 @@ uv run scripts/citation_survey.py citing --doi <DOI> --verbose
 - `--max-results`: Maximum number of results (default: 2000)
 - `--output`: Save results to JSON file
 - `--verbose`: Show abstracts in output
-- `--api-key`: OpenAlex API key (or set `OPENALEX_API_KEY` env var)
+- `--api-key`: OpenAlex API key (supported, but leaks into shell history/process lists)
+- `--api-key-file`: Read OpenAlex API key from a file
 
 ## Examples
 
@@ -71,13 +72,15 @@ uv run scripts/citation_survey.py refs --arxiv 2004.01015
 ## API Key
 
 OpenAlex API requires an API key (free account at https://openalex.org/settings/api).
-Pass it via `--api-key` or set the environment variable `OPENALEX_API_KEY`.
+Prefer `OPENALEX_API_KEY` or `--api-key-file`.
+`--api-key` is still supported, but command-line secrets may be visible in shell history or process listings.
 The script works without a key but with stricter rate limits.
 
 ## Notes
 
 - Uses OpenAlex API (free tier available)
 - Rate limiting: 0.15s delay between paginated requests
+- Network, timeout, and HTTP errors are reported as short user-facing messages instead of Python tracebacks
 - Abstract reconstruction from inverted index (OpenAlex format)
 - For arXiv-only papers, DOI resolution may fail; use `--arxiv` instead
 - Requires Python >= 3.11 and [uv](https://docs.astral.sh/uv/)
