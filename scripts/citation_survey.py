@@ -142,22 +142,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-results", type=int, default=2000, help="Maximum number of results")
     parser.add_argument("--output", help="Output file (JSON)")
     parser.add_argument("--verbose", action="store_true", help="Show abstracts")
-    parser.add_argument("--api-key", help="OpenAlex API key (default: env OPENALEX_API_KEY)")
-    parser.add_argument("--api-key-file", help="Read OpenAlex API key from a file")
+    parser.add_argument("--api-key", help="File containing OpenAlex API key (default: env OPENALEX_API_KEY)")
     return parser
 
 
 def load_api_key(args: argparse.Namespace) -> str | None:
-    if args.api_key and args.api_key_file:
-        raise ValueError("Use either --api-key or --api-key-file, not both.")
     if args.api_key:
-        print(
-            "Warning: passing API keys on the command line can expose them in shell history and process lists. Prefer OPENALEX_API_KEY or --api-key-file.",
-            file=sys.stderr,
-        )
-        return args.api_key
-    if args.api_key_file:
-        api_key = Path(args.api_key_file).read_text(encoding="utf-8").strip()
+        api_key = Path(args.api_key).read_text(encoding="utf-8").strip()
         if not api_key:
             raise ValueError("API key file is empty.")
         return api_key

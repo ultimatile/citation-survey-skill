@@ -96,16 +96,16 @@ class CitationSurveyTests(unittest.TestCase):
         with tempfile.NamedTemporaryFile("w+", encoding="utf-8") as tmp:
             tmp.write("  secret-key  \n")
             tmp.flush()
-            args = argparse.Namespace(api_key=None, api_key_file=tmp.name)
+            args = argparse.Namespace(api_key=tmp.name)
             self.assertEqual(MODULE.load_api_key(args), "secret-key")
 
-    def test_load_api_key_warns_for_command_line_secret(self) -> None:
-        args = argparse.Namespace(api_key="secret-key", api_key_file=None)
-        stderr = io.StringIO()
-        with redirect_stderr(stderr):
-            api_key = MODULE.load_api_key(args)
-        self.assertEqual(api_key, "secret-key")
-        self.assertIn("shell history", stderr.getvalue())
+    def test_load_api_key_empty_file(self) -> None:
+        with tempfile.NamedTemporaryFile("w+", encoding="utf-8") as tmp:
+            tmp.write("   \n")
+            tmp.flush()
+            args = argparse.Namespace(api_key=tmp.name)
+            with self.assertRaises(ValueError):
+                MODULE.load_api_key(args)
 
     def test_main_reports_network_errors_without_traceback(self) -> None:
         stderr = io.StringIO()

@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "Survey citing or referenced papers for a given seed paper using OpenAlex API",
-    "version": "2026.4.1"
+    "version": "2026.4.2"
   },
   "plugins": [
     {

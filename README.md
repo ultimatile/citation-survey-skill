@@ -55,8 +55,7 @@ uv run scripts/citation_survey.py citing --doi <DOI> --verbose
 - `--max-results`: Maximum number of results (default: 2000)
 - `--output`: Save results to JSON file
 - `--verbose`: Show abstracts in output
-- `--api-key`: OpenAlex API key (supported, but leaks into shell history/process lists)
-- `--api-key-file`: Read OpenAlex API key from a file
+- `--api-key`: File containing OpenAlex API key
 
 ## Examples
 
@@ -75,8 +74,7 @@ uv run scripts/citation_survey.py refs --arxiv 2004.01015
 ## API Key
 
 OpenAlex API requires an API key (free account at https://openalex.org/settings/api).
-Prefer `OPENALEX_API_KEY` or `--api-key-file`.
-`--api-key` is still supported, but command-line secrets may be visible in shell history or process listings.
+Set `OPENALEX_API_KEY` environment variable or pass a key file via `--api-key <file>`.
 The script works without a key but with stricter rate limits.
 
 ## Notes
