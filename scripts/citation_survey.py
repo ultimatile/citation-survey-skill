@@ -32,26 +32,15 @@ BASE = "https://api.openalex.org"
 def resolve_openalex_id(client: httpx.Client, doi: str | None, arxiv_id: str | None, api_params: dict[str, str] | None = None) -> dict[str, Any]:
     """Resolve a paper to its OpenAlex record."""
     extra = api_params or {}
-    if doi:
-        r = client.get(f"{BASE}/works/https://doi.org/{doi}", params=extra)
-        r.raise_for_status()
-        return r.json()
-    if arxiv_id:
-        # Try direct filter
-        params = {"filter": f"ids.openalex:https://arxiv.org/abs/{arxiv_id}", "per-page": 1, **extra}
-        r = client.get(f"{BASE}/works", params=params)
-        r.raise_for_status()
-        payload = r.json()
-        if payload.get("results"):
-            return payload["results"][0]
-        # Fallback: search
-        params = {"search": arxiv_id, "per-page": 5, **extra}
-        r = client.get(f"{BASE}/works", params=params)
-        r.raise_for_status()
-        results = r.json().get("results", [])
-        if results:
-            return results[0]
-    raise ValueError("Paper not found. Provide --doi or --arxiv.")
+    if not doi and arxiv_id:
+        # The DOI arXiv assigns to the paper. If OpenAlex has merged the preprint
+        # with the journal version, it leads to the merged record.
+        doi = f"10.48550/arXiv.{arxiv_id}"
+    if not doi:
+        raise ValueError("Provide --doi or --arxiv")
+    r = client.get(f"{BASE}/works/https://doi.org/{doi}", params=extra)
+    r.raise_for_status()
+    return r.json()
 
 
 def fetch_related_works(
@@ -137,7 +126,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Survey citing/referenced papers via OpenAlex")
     parser.add_argument("direction", choices=["citing", "refs"], help="citing: papers that cite this work. refs: references of this work")
     parser.add_argument("--doi", help="DOI of the seed paper")
-    parser.add_argument("--arxiv", help="arXiv ID of the seed paper")
+    parser.add_argument("--arxiv", help="Bare arXiv ID of the seed paper, e.g. 2303.06496")
     parser.add_argument("--filter", help="Comma-separated keywords to filter results by title/abstract")
     parser.add_argument("--max-results", type=int, default=2000, help="Maximum number of results")
     parser.add_argument("--output", help="Output file (JSON)")

@@ -3,13 +3,16 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import io
+import os
 import sys
 import tempfile
 import types
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
+from typing import Any
 from unittest import mock
+from urllib.parse import urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,8 +45,23 @@ class FakeTimeoutException(FakeRequestError):
 
 
 class FakeResponse:
-    def __init__(self, status_code: int) -> None:
+    def __init__(
+        self,
+        status_code: int,
+        payload: dict[str, Any] | None = None,
+        url: str = "https://api.openalex.org/works",
+    ) -> None:
         self.status_code = status_code
+        self.payload = payload or {}
+        self.url = url
+
+    def json(self) -> dict[str, Any]:
+        return self.payload
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            request = FakeRequest(path=urlsplit(self.url).path)
+            raise FakeHTTPStatusError(str(self.status_code), request=request, response=self)
 
 
 class FakeHTTPStatusError(FakeRequestError):
@@ -61,6 +79,20 @@ class FakeClient:
 
     def __exit__(self, exc_type, exc, tb) -> None:
         return None
+
+
+class RecordingClient(FakeClient):
+    """Answers every GET with the same status and payload, and records the requests."""
+
+    def __init__(self, status_code: int = 200, payload: dict[str, Any] | None = None) -> None:
+        super().__init__()
+        self.status_code = status_code
+        self.payload = payload
+        self.calls: list[tuple[str, dict[str, str]]] = []
+
+    def get(self, url: str, params: dict[str, str]) -> FakeResponse:
+        self.calls.append((url, dict(params)))
+        return FakeResponse(self.status_code, payload=self.payload, url=url)
 
 
 def load_module():
@@ -90,6 +122,16 @@ def load_module():
 
 MODULE = load_module()
 
+ARXIV_DOI_URL = "https://api.openalex.org/works/https://doi.org/10.48550/arXiv."
+
+
+def run_main(argv: list[str]) -> tuple[int, str]:
+    """Run the CLI entry point and return its exit code and stderr."""
+    stderr = io.StringIO()
+    with redirect_stderr(stderr):
+        exit_code = MODULE.main(argv)
+    return exit_code, stderr.getvalue()
+
 
 class CitationSurveyTests(unittest.TestCase):
     def test_load_api_key_from_file(self) -> None:
@@ -108,27 +150,60 @@ class CitationSurveyTests(unittest.TestCase):
                 MODULE.load_api_key(args)
 
     def test_main_reports_network_errors_without_traceback(self) -> None:
-        stderr = io.StringIO()
         request_error = FakeRequestError("offline", request=FakeRequest())
         with mock.patch.object(MODULE, "resolve_openalex_id", side_effect=request_error):
-            with redirect_stderr(stderr):
-                exit_code = MODULE.main(["citing", "--doi", "10.1/example"])
+            exit_code, stderr = run_main(["citing", "--doi", "10.1/example"])
         self.assertEqual(exit_code, 1)
-        self.assertIn("Could not reach OpenAlex", stderr.getvalue())
-        self.assertNotIn("Traceback", stderr.getvalue())
+        self.assertIn("Could not reach OpenAlex", stderr)
+        self.assertNotIn("Traceback", stderr)
 
     def test_main_reports_rate_limit_errors(self) -> None:
-        stderr = io.StringIO()
         rate_limit_error = FakeHTTPStatusError(
             "rate limited",
             request=FakeRequest(),
             response=FakeResponse(429),
         )
         with mock.patch.object(MODULE, "resolve_openalex_id", side_effect=rate_limit_error):
-            with redirect_stderr(stderr):
-                exit_code = MODULE.main(["citing", "--doi", "10.1/example"])
+            exit_code, stderr = run_main(["citing", "--doi", "10.1/example"])
         self.assertEqual(exit_code, 1)
-        self.assertIn("rate-limited", stderr.getvalue())
+        self.assertIn("rate-limited", stderr)
+
+    def test_resolve_arxiv_id_requests_only_the_arxiv_doi(self) -> None:
+        work = {"id": "https://openalex.org/W1", "title": "Seed"}
+        for arxiv_id in ("2303.06496", "hep-th/9711200"):
+            with self.subTest(arxiv_id=arxiv_id):
+                client = RecordingClient(payload=work)
+                record = MODULE.resolve_openalex_id(client, None, arxiv_id, api_params={"api_key": "secret"})
+                self.assertEqual(record, work)
+                self.assertEqual(client.calls, [(ARXIV_DOI_URL + arxiv_id, {"api_key": "secret"})])
+
+    def test_resolve_unknown_arxiv_id_raises_without_another_request(self) -> None:
+        client = RecordingClient(status_code=404)
+        with self.assertRaises(FakeHTTPStatusError):
+            MODULE.resolve_openalex_id(client, None, "2303.99999")
+        self.assertEqual(client.calls, [(ARXIV_DOI_URL + "2303.99999", {})])
+
+    def test_resolve_prefers_doi_over_arxiv_id(self) -> None:
+        client = RecordingClient(payload={"id": "https://openalex.org/W1"})
+        MODULE.resolve_openalex_id(client, "10.1/example", "2303.06496")
+        self.assertEqual(client.calls, [("https://api.openalex.org/works/https://doi.org/10.1/example", {})])
+
+    def test_resolve_without_identifier_sends_no_request(self) -> None:
+        client = RecordingClient()
+        with self.assertRaises(ValueError):
+            MODULE.resolve_openalex_id(client, None, None)
+        self.assertEqual(client.calls, [])
+
+    def test_main_names_the_unknown_arxiv_id(self) -> None:
+        client = RecordingClient(status_code=404)
+        with (
+            mock.patch.object(MODULE.httpx, "Client", return_value=client),
+            mock.patch.dict(os.environ, {"OPENALEX_API_KEY": ""}),
+        ):
+            exit_code, stderr = run_main(["citing", "--arxiv", "2303.99999"])
+        self.assertEqual(exit_code, 1)
+        self.assertIn("404", stderr)
+        self.assertIn("10.48550/arXiv.2303.99999", stderr)
 
 
 if __name__ == "__main__":
