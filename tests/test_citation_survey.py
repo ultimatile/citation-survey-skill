@@ -82,7 +82,7 @@ class FakeClient:
 
 
 class RecordingClient(FakeClient):
-    """Answers every GET with the same response and records the requests."""
+    """Answers every GET with the same status and payload, and records the requests."""
 
     def __init__(self, status_code: int = 200, payload: dict[str, Any] | None = None) -> None:
         super().__init__()

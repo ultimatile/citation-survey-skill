@@ -52,7 +52,7 @@ uv run <base-dir>/scripts/citation_survey.py citing --doi <DOI> --verbose
 
 - `direction`: `citing` (papers that cite this work) or `refs` (references of this work)
 - `--doi`: DOI of the seed paper
-- `--arxiv`: arXiv ID of the seed paper (alternative to --doi)
+- `--arxiv`: Bare arXiv ID of the seed paper, without an `arXiv:` prefix or a version suffix, e.g. `2303.06496` (alternative to --doi)
 - `--filter`: Comma-separated keywords to filter by title/abstract
 - `--max-results`: Maximum number of results (default: 2000)
 - `--output`: Save results to JSON file
@@ -85,4 +85,4 @@ The script works without a key but with stricter rate limits.
 - Rate limiting: 0.15s delay between paginated requests
 - Network, timeout, and HTTP errors are reported as short user-facing messages instead of Python tracebacks
 - Abstract reconstruction from inverted index (OpenAlex format)
-- `--arxiv` takes the bare arXiv ID, such as `2303.06496`, without an `arXiv:` prefix or a version suffix; it is looked up as the DOI `10.48550/arXiv.<ARXIV_ID>`
+- `--arxiv <ARXIV_ID>` is looked up as the DOI `10.48550/arXiv.<ARXIV_ID>`

@@ -33,8 +33,8 @@ def resolve_openalex_id(client: httpx.Client, doi: str | None, arxiv_id: str | N
     """Resolve a paper to its OpenAlex record."""
     extra = api_params or {}
     if not doi and arxiv_id:
-        # arXiv registers this DOI for each of its papers. OpenAlex resolves it
-        # even when it has merged the preprint into the journal version's record.
+        # The DOI arXiv assigns to the paper. If OpenAlex has merged the preprint
+        # with the journal version, it leads to the merged record.
         doi = f"10.48550/arXiv.{arxiv_id}"
     if not doi:
         raise ValueError("Provide --doi or --arxiv")
