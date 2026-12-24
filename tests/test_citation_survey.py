@@ -91,6 +91,14 @@ def load_module():
 MODULE = load_module()
 
 
+def run_main(argv: list[str]) -> tuple[int, str]:
+    """Run the CLI entry point and return its exit code and stderr."""
+    stderr = io.StringIO()
+    with redirect_stderr(stderr):
+        exit_code = MODULE.main(argv)
+    return exit_code, stderr.getvalue()
+
+
 class CitationSurveyTests(unittest.TestCase):
     def test_load_api_key_from_file(self) -> None:
         with tempfile.NamedTemporaryFile("w+", encoding="utf-8") as tmp:
@@ -108,27 +116,23 @@ class CitationSurveyTests(unittest.TestCase):
                 MODULE.load_api_key(args)
 
     def test_main_reports_network_errors_without_traceback(self) -> None:
-        stderr = io.StringIO()
         request_error = FakeRequestError("offline", request=FakeRequest())
         with mock.patch.object(MODULE, "resolve_openalex_id", side_effect=request_error):
-            with redirect_stderr(stderr):
-                exit_code = MODULE.main(["citing", "--doi", "10.1/example"])
+            exit_code, stderr = run_main(["citing", "--doi", "10.1/example"])
         self.assertEqual(exit_code, 1)
-        self.assertIn("Could not reach OpenAlex", stderr.getvalue())
-        self.assertNotIn("Traceback", stderr.getvalue())
+        self.assertIn("Could not reach OpenAlex", stderr)
+        self.assertNotIn("Traceback", stderr)
 
     def test_main_reports_rate_limit_errors(self) -> None:
-        stderr = io.StringIO()
         rate_limit_error = FakeHTTPStatusError(
             "rate limited",
             request=FakeRequest(),
             response=FakeResponse(429),
         )
         with mock.patch.object(MODULE, "resolve_openalex_id", side_effect=rate_limit_error):
-            with redirect_stderr(stderr):
-                exit_code = MODULE.main(["citing", "--doi", "10.1/example"])
+            exit_code, stderr = run_main(["citing", "--doi", "10.1/example"])
         self.assertEqual(exit_code, 1)
-        self.assertIn("rate-limited", stderr.getvalue())
+        self.assertIn("rate-limited", stderr)
 
 
 if __name__ == "__main__":
