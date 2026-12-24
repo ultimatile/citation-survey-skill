@@ -85,4 +85,4 @@ The script works without a key but with stricter rate limits.
 - Rate limiting: 0.15s delay between paginated requests
 - Network, timeout, and HTTP errors are reported as short user-facing messages instead of Python tracebacks
 - Abstract reconstruction from inverted index (OpenAlex format)
-- For arXiv-only papers, DOI resolution may fail; use --arxiv instead
+- `--arxiv` takes the bare arXiv ID, such as `2303.06496`, without an `arXiv:` prefix or a version suffix; it is looked up as the DOI `10.48550/arXiv.<ARXIV_ID>`
