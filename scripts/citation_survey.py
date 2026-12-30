@@ -162,7 +162,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 def load_api_key(args: argparse.Namespace) -> str | None:
     if args.api_key:
-        api_key = Path(args.api_key).read_text(encoding="utf-8").strip()
+        try:
+            api_key = Path(args.api_key).read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            # The value is left out of the message because it may be the key itself.
+            raise ValueError(
+                f"Could not read the file given to --api-key: {exc.strerror}. "
+                "The option takes the path of a file that holds the key, not the key itself."
+            ) from exc
         if not api_key:
             raise ValueError("API key file is empty.")
         return api_key

@@ -4,6 +4,7 @@ import argparse
 import importlib.util
 import io
 import os
+import re
 import sys
 import tempfile
 import types
@@ -143,6 +144,27 @@ def run_main(argv: list[str]) -> tuple[int, str]:
     return exit_code, stderr.getvalue()
 
 
+def read_section(document: str, heading: str) -> str:
+    """Return the text under a level-2 heading of a document in the repository root.
+
+    Raises ValueError if the heading is missing or nothing follows it.
+    """
+    text = (ROOT / document).read_text(encoding="utf-8")
+    _, _, rest = text.partition(f"\n## {heading}\n")
+    section = rest.partition("\n## ")[0].strip()
+    if not section:
+        raise ValueError(f"{document} has no text under '## {heading}'")
+    return section
+
+
+def parser_argument_names() -> set[str]:
+    """Return the names of the script's arguments, leaving out --help."""
+    names: set[str] = set()
+    for action in MODULE.build_parser()._actions:
+        names.update(action.option_strings or [action.dest])
+    return names - {"-h", "--help"}
+
+
 class CitationSurveyTests(unittest.TestCase):
     def test_load_api_key_from_file(self) -> None:
         with tempfile.NamedTemporaryFile("w+", encoding="utf-8") as tmp:
@@ -158,6 +180,45 @@ class CitationSurveyTests(unittest.TestCase):
             args = argparse.Namespace(api_key=tmp.name)
             with self.assertRaises(ValueError):
                 MODULE.load_api_key(args)
+
+    def test_main_does_not_print_unreadable_api_key_value(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            cases = {
+                str(Path(directory) / "DUMMY-KEY-123"): "No such file or directory",
+                directory: "Is a directory",
+            }
+            for value, reason in cases.items():
+                with self.subTest(reason=reason):
+                    exit_code, stderr = run_main(
+                        ["citing", "--doi", "10.1/example", "--api-key", value]
+                    )
+                    self.assertEqual(exit_code, 1)
+                    self.assertIn("--api-key", stderr)
+                    self.assertIn(reason, stderr)
+                    self.assertNotIn(value, stderr)
+
+    def test_documented_options_match_parser(self) -> None:
+        for document in ("SKILL.md", "README.md"):
+            with self.subTest(document=document):
+                options = read_section(document, "Options")
+                documented = set(re.findall(r"^- `([^`]+)`", options, re.MULTILINE))
+                self.assertEqual(documented, parser_argument_names())
+
+    def test_documents_mention_only_existing_options(self) -> None:
+        for document in ("SKILL.md", "README.md"):
+            with self.subTest(document=document):
+                text = (ROOT / document).read_text(encoding="utf-8")
+                mentioned = set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", text))
+                self.assertIn("--doi", mentioned)
+                self.assertEqual(mentioned - parser_argument_names(), set())
+
+    def test_skill_and_readme_describe_options_alike(self) -> None:
+        for heading in ("Options", "API Key"):
+            with self.subTest(heading=heading):
+                self.assertEqual(
+                    read_section("SKILL.md", heading),
+                    read_section("README.md", heading),
+                )
 
     def test_main_reports_network_errors_without_traceback(self) -> None:
         request_error = FakeRequestError("offline", request=FakeRequest())
