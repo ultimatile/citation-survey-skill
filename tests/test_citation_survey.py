@@ -150,8 +150,10 @@ def read_section(document: str, heading: str) -> str:
     Raises ValueError if the heading is missing or nothing follows it.
     """
     text = (ROOT / document).read_text(encoding="utf-8")
-    _, _, rest = text.partition(f"\n## {heading}\n")
-    section = rest.partition("\n## ")[0].strip()
+    match = re.search(
+        rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", text, re.MULTILINE | re.DOTALL
+    )
+    section = match.group(1).strip() if match else ""
     if not section:
         raise ValueError(f"{document} has no text under '## {heading}'")
     return section

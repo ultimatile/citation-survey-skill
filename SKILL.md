@@ -57,7 +57,7 @@ uv run <base-dir>/scripts/citation_survey.py citing --doi <DOI> --verbose
 - `--max-results`: Maximum number of results (default: 2000)
 - `--output`: Save results to JSON file
 - `--verbose`: Show abstracts in output
-- `--api-key`: File containing OpenAlex API key
+- `--api-key`: File that holds only the OpenAlex API key
 
 ## Examples
 

@@ -155,7 +155,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--verbose", action="store_true", help="Show abstracts")
     parser.add_argument(
         "--api-key",
-        help="File containing OpenAlex API key (default: env OPENALEX_API_KEY)",
+        help="File that holds only the OpenAlex API key (default: env OPENALEX_API_KEY)",
     )
     return parser
 
