@@ -1,0 +1,2 @@
+# Matches requires-python in the inline metadata of scripts/citation_survey.py.
+target-version = "py311"

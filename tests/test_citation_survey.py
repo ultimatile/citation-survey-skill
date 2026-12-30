@@ -10,10 +10,9 @@ import types
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 from unittest import mock
 from urllib.parse import urlsplit
-
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = ROOT / "scripts" / "citation_survey.py"
@@ -61,11 +60,18 @@ class FakeResponse:
     def raise_for_status(self) -> None:
         if self.status_code >= 400:
             request = FakeRequest(path=urlsplit(self.url).path)
-            raise FakeHTTPStatusError(str(self.status_code), request=request, response=self)
+            raise FakeHTTPStatusError(
+                str(self.status_code), request=request, response=self
+            )
 
 
 class FakeHTTPStatusError(FakeRequestError):
-    def __init__(self, message: str = "", request: FakeRequest | None = None, response: FakeResponse | None = None) -> None:
+    def __init__(
+        self,
+        message: str = "",
+        request: FakeRequest | None = None,
+        response: FakeResponse | None = None,
+    ) -> None:
         super().__init__(message, request=request)
         self.response = response or FakeResponse(500)
 
@@ -74,7 +80,7 @@ class FakeClient:
     def __init__(self, *args, **kwargs) -> None:
         pass
 
-    def __enter__(self) -> "FakeClient":
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:
@@ -84,7 +90,9 @@ class FakeClient:
 class RecordingClient(FakeClient):
     """Answers every GET with the same status and payload, and records the requests."""
 
-    def __init__(self, status_code: int = 200, payload: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self, status_code: int = 200, payload: dict[str, Any] | None = None
+    ) -> None:
         super().__init__()
         self.status_code = status_code
         self.payload = payload
@@ -107,7 +115,9 @@ def load_module():
     sys.modules["httpx"] = fake_httpx
 
     try:
-        spec = importlib.util.spec_from_file_location("citation_survey_under_test", SCRIPT_PATH)
+        spec = importlib.util.spec_from_file_location(
+            "citation_survey_under_test", SCRIPT_PATH
+        )
         assert spec is not None
         assert spec.loader is not None
         module = importlib.util.module_from_spec(spec)
@@ -151,7 +161,9 @@ class CitationSurveyTests(unittest.TestCase):
 
     def test_main_reports_network_errors_without_traceback(self) -> None:
         request_error = FakeRequestError("offline", request=FakeRequest())
-        with mock.patch.object(MODULE, "resolve_openalex_id", side_effect=request_error):
+        with mock.patch.object(
+            MODULE, "resolve_openalex_id", side_effect=request_error
+        ):
             exit_code, stderr = run_main(["citing", "--doi", "10.1/example"])
         self.assertEqual(exit_code, 1)
         self.assertIn("Could not reach OpenAlex", stderr)
@@ -163,7 +175,9 @@ class CitationSurveyTests(unittest.TestCase):
             request=FakeRequest(),
             response=FakeResponse(429),
         )
-        with mock.patch.object(MODULE, "resolve_openalex_id", side_effect=rate_limit_error):
+        with mock.patch.object(
+            MODULE, "resolve_openalex_id", side_effect=rate_limit_error
+        ):
             exit_code, stderr = run_main(["citing", "--doi", "10.1/example"])
         self.assertEqual(exit_code, 1)
         self.assertIn("rate-limited", stderr)
@@ -173,9 +187,13 @@ class CitationSurveyTests(unittest.TestCase):
         for arxiv_id in ("2303.06496", "hep-th/9711200"):
             with self.subTest(arxiv_id=arxiv_id):
                 client = RecordingClient(payload=work)
-                record = MODULE.resolve_openalex_id(client, None, arxiv_id, api_params={"api_key": "secret"})
+                record = MODULE.resolve_openalex_id(
+                    client, None, arxiv_id, api_params={"api_key": "secret"}
+                )
                 self.assertEqual(record, work)
-                self.assertEqual(client.calls, [(ARXIV_DOI_URL + arxiv_id, {"api_key": "secret"})])
+                self.assertEqual(
+                    client.calls, [(ARXIV_DOI_URL + arxiv_id, {"api_key": "secret"})]
+                )
 
     def test_resolve_unknown_arxiv_id_raises_without_another_request(self) -> None:
         client = RecordingClient(status_code=404)
@@ -186,7 +204,10 @@ class CitationSurveyTests(unittest.TestCase):
     def test_resolve_prefers_doi_over_arxiv_id(self) -> None:
         client = RecordingClient(payload={"id": "https://openalex.org/W1"})
         MODULE.resolve_openalex_id(client, "10.1/example", "2303.06496")
-        self.assertEqual(client.calls, [("https://api.openalex.org/works/https://doi.org/10.1/example", {})])
+        self.assertEqual(
+            client.calls,
+            [("https://api.openalex.org/works/https://doi.org/10.1/example", {})],
+        )
 
     def test_resolve_without_identifier_sends_no_request(self) -> None:
         client = RecordingClient()
