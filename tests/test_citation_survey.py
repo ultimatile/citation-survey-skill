@@ -3,13 +3,14 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import io
+import json
 import os
 import re
 import sys
 import tempfile
 import types
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any, Self
 from unittest import mock
@@ -50,13 +51,14 @@ class FakeResponse:
         status_code: int,
         payload: dict[str, Any] | None = None,
         url: str = "https://api.openalex.org/works",
+        body: bytes | None = None,
     ) -> None:
         self.status_code = status_code
-        self.payload = payload or {}
+        self.body = json.dumps(payload or {}).encode() if body is None else body
         self.url = url
 
-    def json(self) -> dict[str, Any]:
-        return self.payload
+    def json(self) -> Any:  # Any: a body can hold any JSON value.
+        return json.loads(self.body)
 
     def raise_for_status(self) -> None:
         if self.status_code >= 400:
@@ -104,6 +106,60 @@ class RecordingClient(FakeClient):
         return FakeResponse(self.status_code, payload=self.payload, url=url)
 
 
+class FakeOpenAlex(FakeClient):
+    """Pages through a list of works, and records the list requests.
+
+    Like OpenAlex, it refuses a second cursor page without a key, and page numbers
+    past 10,000 works. Its cursor is an offset, unlike OpenAlex's.
+
+    Any other request gets the seed work. After the first page, the list becomes
+    `later_ids` if that is given.
+    """
+
+    def __init__(self, ids: list[str], later_ids: list[str] | None = None) -> None:
+        super().__init__()
+        self.ids = ids
+        self.later_ids = later_ids
+        self.requests: list[dict[str, Any]] = []
+
+    def get(self, url: str, params: dict[str, Any]) -> FakeResponse:
+        if not url.endswith("/works"):
+            return FakeResponse(200, {"id": SEED_ID, "title": "Seed"}, url=url)
+        self.requests.append(dict(params))
+        size = params["per-page"]
+        by_cursor = "cursor" in params
+        if by_cursor:
+            cursor = params["cursor"]
+            start = 0 if cursor == "*" else int(cursor.removeprefix("after-"))
+            if start > 0 and "api_key" not in params:
+                return FakeResponse(
+                    401, {"error": "API key required for cursor paging"}, url=url
+                )
+        else:
+            start = (params["page"] - 1) * size
+            if start + size > 10_000:
+                return FakeResponse(400, {"error": "Pagination error."}, url=url)
+        batch = self.ids[start : start + size]
+        meta: dict[str, Any] = {"count": len(self.ids)}
+        if by_cursor:
+            meta["next_cursor"] = f"after-{start + size}" if batch else None
+        if self.later_ids is not None:
+            self.ids = self.later_ids
+        works = [{"id": work_id, "title": work_id} for work_id in batch]
+        return FakeResponse(200, {"meta": meta, "results": works}, url=url)
+
+
+class CannedClient(FakeClient):
+    """Answers the GETs with the given responses, in order."""
+
+    def __init__(self, *responses: FakeResponse) -> None:
+        super().__init__()
+        self.responses = list(responses)
+
+    def get(self, url: str, params: dict[str, Any]) -> FakeResponse:
+        return self.responses.pop(0)
+
+
 def load_module():
     fake_httpx = types.ModuleType("httpx")
     fake_httpx.Client = FakeClient
@@ -134,6 +190,18 @@ def load_module():
 MODULE = load_module()
 
 ARXIV_DOI_URL = "https://api.openalex.org/works/https://doi.org/10.48550/arXiv."
+SEED_ID = "https://openalex.org/W0"
+
+
+def work_ids(count: int) -> list[str]:
+    return [f"https://openalex.org/W{number}" for number in range(1, count + 1)]
+
+
+def fetch(client: FakeClient, direction: str = "citing", **options: Any) -> list[str]:
+    """Return the IDs that fetch_related_works finds, without its pauses."""
+    with mock.patch.object(MODULE.time, "sleep"):
+        works = MODULE.fetch_related_works(client, SEED_ID, direction, **options)
+    return [work["id"] for work in works]
 
 
 def run_main(argv: list[str]) -> tuple[int, str]:
@@ -142,6 +210,26 @@ def run_main(argv: list[str]) -> tuple[int, str]:
     with redirect_stderr(stderr):
         exit_code = MODULE.main(argv)
     return exit_code, stderr.getvalue()
+
+
+def run_survey(
+    client: FakeClient,
+    argv: tuple[str, ...] = ("citing", "--doi", "10.1/example"),
+    api_key: str = "",
+) -> tuple[int, str, str]:
+    """Run the CLI on a fake client and return its exit code, stdout and stderr.
+
+    `api_key` becomes OPENALEX_API_KEY. An empty one means that no key is given.
+    """
+    stdout = io.StringIO()
+    with (
+        mock.patch.object(MODULE.httpx, "Client", return_value=client),
+        mock.patch.dict(os.environ, {"OPENALEX_API_KEY": api_key}),
+        mock.patch.object(MODULE.time, "sleep"),
+        redirect_stdout(stdout),
+    ):
+        exit_code, stderr = run_main(list(argv))
+    return exit_code, stdout.getvalue(), stderr
 
 
 def read_section(document: str, heading: str) -> str:
@@ -292,14 +380,179 @@ class CitationSurveyTests(unittest.TestCase):
 
     def test_main_names_the_unknown_arxiv_id(self) -> None:
         client = RecordingClient(status_code=404)
-        with (
-            mock.patch.object(MODULE.httpx, "Client", return_value=client),
-            mock.patch.dict(os.environ, {"OPENALEX_API_KEY": ""}),
-        ):
-            exit_code, stderr = run_main(["citing", "--arxiv", "2303.99999"])
+        exit_code, _, stderr = run_survey(client, ("citing", "--arxiv", "2303.99999"))
         self.assertEqual(exit_code, 1)
         self.assertIn("404", stderr)
         self.assertIn("10.48550/arXiv.2303.99999", stderr)
+
+    def test_fetch_without_key_requests_page_numbers(self) -> None:
+        cases = [
+            # (matching works, max_results, requested pages, fetched works)
+            (0, 2000, [1], 0),
+            (284, 2000, [1, 2], 284),
+            (400, 2000, [1, 2], 400),
+            (450, 2000, [1, 2, 3], 450),
+            (450, 250, [1, 2], 250),
+            (450, 200, [1], 200),
+            (450, 0, [], 0),
+        ]
+        for matching, max_results, pages, fetched in cases:
+            with self.subTest(matching=matching, max_results=max_results):
+                client = FakeOpenAlex(work_ids(matching))
+                self.assertEqual(
+                    fetch(client, max_results=max_results), work_ids(fetched)
+                )
+                self.assertEqual(
+                    client.requests,
+                    [
+                        {"filter": f"cites:{SEED_ID}", "per-page": 200, "page": page}
+                        for page in pages
+                    ],
+                )
+
+    def test_fetch_references_without_key_past_the_first_page(self) -> None:
+        client = FakeOpenAlex(work_ids(284))
+        self.assertEqual(fetch(client, "refs"), work_ids(284))
+        self.assertEqual(
+            [request["filter"] for request in client.requests],
+            [f"cited_by:{SEED_ID}"] * 2,
+        )
+
+    def test_fetch_without_key_stops_at_an_empty_page(self) -> None:
+        client = RecordingClient(payload={"meta": {"count": 450}, "results": []})
+        self.assertEqual(fetch(client), [])
+        self.assertEqual(len(client.calls), 1)
+
+    def test_fetch_with_key_follows_the_cursor(self) -> None:
+        client = FakeOpenAlex(work_ids(450))
+        self.assertEqual(fetch(client, api_params={"api_key": "secret"}), work_ids(450))
+        self.assertEqual(
+            client.requests,
+            [
+                {
+                    "filter": f"cites:{SEED_ID}",
+                    "per-page": 200,
+                    "cursor": cursor,
+                    "api_key": "secret",
+                }
+                for cursor in ("*", "after-200", "after-400", "after-600")
+            ],
+        )
+
+    def test_fetch_with_key_stops_without_a_next_cursor(self) -> None:
+        payload = {
+            "meta": {"count": 2, "next_cursor": None},
+            "results": [{"id": work_id} for work_id in work_ids(2)],
+        }
+        client = RecordingClient(payload=payload)
+        self.assertEqual(fetch(client, api_params={"api_key": "secret"}), work_ids(2))
+        self.assertEqual(len(client.calls), 1)
+
+    def test_fetch_with_key_accepts_a_list_that_changes_between_pages(self) -> None:
+        ids = work_ids(400)
+        client = FakeOpenAlex(ids, later_ids=[*ids, "https://openalex.org/W999"])
+        self.assertEqual(
+            fetch(client, api_params={"api_key": "secret"}),
+            [*ids, "https://openalex.org/W999"],
+        )
+
+    def test_main_with_key_sends_it_with_every_list_request(self) -> None:
+        client = FakeOpenAlex(work_ids(284))
+        exit_code, stdout, _ = run_survey(client, api_key="secret")
+        self.assertEqual(exit_code, 0)
+        self.assertIn("Total: 284 papers", stdout)
+        self.assertEqual(
+            [(request["cursor"], request["api_key"]) for request in client.requests],
+            [("*", "secret"), ("after-200", "secret"), ("after-400", "secret")],
+        )
+
+    def test_main_without_key_prints_every_work_past_the_first_page(self) -> None:
+        exit_code, stdout, stderr = run_survey(FakeOpenAlex(work_ids(284)))
+        self.assertEqual((exit_code, stderr), (0, ""))
+        self.assertIn("Total: 284 papers", stdout)
+        titles = re.findall(r"^  \[None\] (.*)$", stdout, re.MULTILINE)
+        self.assertEqual(titles, work_ids(284))
+
+    def test_main_without_key_fails_only_past_10000_works(self) -> None:
+        cases = [
+            # (matching works, --max-results, exit code, printed text)
+            (10_001, "10000", 0, "Total: 10000 papers"),
+            (10_000, "10001", 0, "Total: 10000 papers"),
+            (10_001, "10001", 1, "HTTP 400"),
+        ]
+        for matching, max_results, expected_exit_code, text in cases:
+            with self.subTest(matching=matching, max_results=max_results):
+                exit_code, stdout, stderr = run_survey(
+                    FakeOpenAlex(work_ids(matching)),
+                    ("citing", "--doi", "10.1/example", "--max-results", max_results),
+                )
+                self.assertEqual(exit_code, expected_exit_code)
+                self.assertIn(text, stdout if expected_exit_code == 0 else stderr)
+
+    def test_main_reports_a_list_that_changes_between_pages(self) -> None:
+        ids = work_ids(400)
+        cases = {
+            "a work repeats and the count stays": ["https://openalex.org/W999"]
+            + ids[:-1],
+            "the count changes and no work repeats": ids[1:],
+        }
+        for case, later_ids in cases.items():
+            with self.subTest(case=case):
+                exit_code, _, stderr = run_survey(FakeOpenAlex(ids, later_ids))
+                self.assertEqual(exit_code, 1)
+                self.assertIn("changed while it was being fetched", stderr)
+
+    def test_main_prints_the_error_field_of_a_rejection(self) -> None:
+        cases = {401: "Invalid or missing API key", 403: "Plan upgrade required"}
+        for status_code, reason in cases.items():
+            with self.subTest(status_code=status_code):
+                payload = {"error": reason, "message": "Send an email."}
+                client = CannedClient(FakeResponse(status_code, payload))
+                exit_code, _, stderr = run_survey(client)
+                self.assertEqual(exit_code, 1)
+                self.assertEqual(
+                    stderr,
+                    f"Error: OpenAlex rejected the request (HTTP {status_code}): "
+                    f"{reason}.\n",
+                )
+
+    def test_main_reports_a_rejection_without_a_readable_reason(self) -> None:
+        bodies = (
+            b"<html>Forbidden</html>",
+            b"",
+            b"\xff",
+            b"[]",
+            b"null",
+            b'{"message": "Send an email."}',
+            b'{"error": null}',
+            b'{"error": ""}',
+            b'{"error": {"message": "Send an email."}}',
+        )
+        for body in bodies:
+            with self.subTest(body=body):
+                client = CannedClient(FakeResponse(403, body=body))
+                exit_code, _, stderr = run_survey(client)
+                self.assertEqual(exit_code, 1)
+                self.assertEqual(
+                    stderr, "Error: OpenAlex rejected the request (HTTP 403).\n"
+                )
+
+    def test_main_reports_a_body_that_is_not_json(self) -> None:
+        seed = FakeResponse(200, {"id": SEED_ID})
+        for body in (b'{"results": [', b'{"title": "\xe3\x81'):
+            broken = FakeResponse(200, body=body)
+            for request, responses in {
+                "seed": [broken],
+                "list": [seed, broken],
+            }.items():
+                with self.subTest(body=body, request=request):
+                    exit_code, _, stderr = run_survey(CannedClient(*responses))
+                    self.assertEqual(exit_code, 1)
+                    self.assertEqual(
+                        stderr,
+                        "Error: OpenAlex returned a response that is not valid JSON. "
+                        "Try again.\n",
+                    )
 
 
 if __name__ == "__main__":

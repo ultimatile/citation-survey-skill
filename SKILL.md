@@ -73,9 +73,11 @@ uv run <base-dir>/scripts/citation_survey.py refs --arxiv 2004.01015
 
 ## API Key
 
-OpenAlex API requires an API key (free account at https://openalex.org/settings/api).
-Set `OPENALEX_API_KEY` environment variable or pass a key file via `--api-key <file>`.
-The script works without a key but with stricter rate limits.
+An API key is optional.
+Without one, a survey fails if `--max-results` is above 10,000 and more than 10,000 works cite the paper (or, for `refs`, are referenced by it).
+Requests without a key also share a small daily budget with everyone on the same network.
+An API key removes the 10,000 limit and has a larger daily budget of its own (free account at https://openalex.org/settings/api).
+To use a key, set the `OPENALEX_API_KEY` environment variable or pass a key file via `--api-key <file>`.
 
 ## Notes
 
