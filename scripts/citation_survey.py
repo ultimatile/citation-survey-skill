@@ -29,6 +29,16 @@ import httpx
 BASE = "https://api.openalex.org"
 
 
+def decode_body(response: httpx.Response) -> dict[str, Any]:
+    """Return the JSON body of a response, or raise ValueError if it is not JSON."""
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise ValueError(
+            "OpenAlex returned a response that is not valid JSON. Try again."
+        ) from exc
+
+
 def resolve_openalex_id(
     client: httpx.Client,
     doi: str | None,
@@ -45,7 +55,7 @@ def resolve_openalex_id(
         raise ValueError("Provide --doi or --arxiv")
     r = client.get(f"{BASE}/works/https://doi.org/{doi}", params=extra)
     r.raise_for_status()
-    return r.json()
+    return decode_body(r)
 
 
 def fetch_related_works(
@@ -56,11 +66,18 @@ def fetch_related_works(
     max_results: int = 2000,
     api_params: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Fetch citing or referenced works."""
+    """Fetch citing or referenced works.
+
+    Raises ValueError if the list of works changes while it is fetched by page number.
+    """
     api_params = api_params or {}
     results: list[dict[str, Any]] = []
-    cursor = "*"
     max_pages = (max_results + per_page - 1) // per_page
+    # Without a key, OpenAlex refuses to follow a cursor past the first page.
+    # Page numbers need no key, but OpenAlex refuses them past 10,000 works.
+    use_cursor = "api_key" in api_params
+    position: dict[str, Any] = {"cursor": "*"} if use_cursor else {"page": 1}
+    counts: set[int] = set()
 
     if direction == "citing":
         filter_key = f"cites:{openalex_id}"
@@ -69,22 +86,36 @@ def fetch_related_works(
     else:
         raise ValueError(f"Unknown direction: {direction}")
 
-    for _ in range(max_pages):
+    for page in range(1, max_pages + 1):
         params = {
             "filter": filter_key,
             "per-page": per_page,
-            "cursor": cursor,
+            **position,
             **api_params,
         }
         r = client.get(f"{BASE}/works", params=params)
         r.raise_for_status()
-        payload = r.json()
+        payload = decode_body(r)
         batch = payload.get("results", [])
         results.extend(batch)
-        next_cursor = payload.get("meta", {}).get("next_cursor")
-        if not next_cursor or not batch or len(results) >= max_results:
+        meta = payload.get("meta", {})
+        if use_cursor:
+            next_cursor = meta.get("next_cursor")
+            has_more = bool(next_cursor)
+            position = {"cursor": next_cursor}
+        else:
+            # A change to the list shifts the works on later pages. A cursor
+            # continues after the last work instead, so it needs no such check.
+            counts.add(meta["count"])
+            if len(counts) > 1 or len({work["id"] for work in results}) < len(results):
+                raise ValueError(
+                    "The list of works on OpenAlex changed while it was being fetched, "
+                    "so works may be missing or repeated. Run the command again."
+                )
+            has_more = page * per_page < meta["count"]
+            position = {"page": page + 1}
+        if not has_more or not batch or len(results) >= max_results:
             break
-        cursor = next_cursor
         time.sleep(0.15)
 
     return results[:max_results]
@@ -191,6 +222,20 @@ def endpoint_for_error(exc: httpx.HTTPError) -> str:
     return f"{host}{path}"
 
 
+def rejection_reason(response: httpx.Response) -> str | None:
+    """Return the `error` field of a response body, or None if it has no such text.
+
+    The `message` field says more, but it also suggests that an AI agent send the
+    user's email address to OpenAlex, and an agent reads the output of this script.
+    """
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    reason = body.get("error") if isinstance(body, dict) else None
+    return reason if reason and isinstance(reason, str) else None
+
+
 def describe_http_error(exc: httpx.HTTPError) -> str:
     endpoint = endpoint_for_error(exc)
     if isinstance(exc, httpx.TimeoutException):
@@ -198,7 +243,9 @@ def describe_http_error(exc: httpx.HTTPError) -> str:
     if isinstance(exc, httpx.HTTPStatusError):
         status_code = exc.response.status_code
         if status_code in {401, 403}:
-            return "OpenAlex rejected the request. Check that your API key is valid."
+            reason = rejection_reason(exc.response)
+            detail = f": {reason}" if reason else ""
+            return f"OpenAlex rejected the request (HTTP {status_code}){detail}."
         if status_code == 429:
             return "OpenAlex rate-limited the request. Wait and retry, or configure OPENALEX_API_KEY."
         if status_code >= 500:
