@@ -168,10 +168,15 @@ def load_api_key(args: argparse.Namespace) -> str | None:
             # The value is left out of the message because it may be the key itself.
             raise ValueError(
                 f"Could not read the file given to --api-key: {exc.strerror}. "
-                "The option takes the path of a file that holds the key, not the key itself."
+                "The option takes the path of a file that holds only the key, not the key itself."
             ) from exc
         if not api_key:
             raise ValueError("API key file is empty.")
+        if len(api_key.split()) > 1:
+            raise ValueError(
+                "The file given to --api-key must hold only the key, "
+                "but whitespace splits its content into several parts."
+            )
         return api_key
     return os.environ.get("OPENALEX_API_KEY")
 

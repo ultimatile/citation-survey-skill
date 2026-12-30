@@ -175,13 +175,23 @@ class CitationSurveyTests(unittest.TestCase):
             args = argparse.Namespace(api_key=tmp.name)
             self.assertEqual(MODULE.load_api_key(args), "secret-key")
 
-    def test_load_api_key_empty_file(self) -> None:
-        with tempfile.NamedTemporaryFile("w+", encoding="utf-8") as tmp:
-            tmp.write("   \n")
-            tmp.flush()
-            args = argparse.Namespace(api_key=tmp.name)
-            with self.assertRaises(ValueError):
-                MODULE.load_api_key(args)
+    def test_load_api_key_rejects_empty_or_whitespace_split_content(self) -> None:
+        cases = {
+            "   \n": "empty",
+            "KEY=DUMMY-1\nOTHER=DUMMY-2\n": "only the key",
+            "DUMMY-1\tDUMMY-2": "only the key",
+        }
+        for content, reason in cases.items():
+            with (
+                self.subTest(content=content),
+                tempfile.NamedTemporaryFile("w+", encoding="utf-8") as tmp,
+            ):
+                tmp.write(content)
+                tmp.flush()
+                args = argparse.Namespace(api_key=tmp.name)
+                with self.assertRaisesRegex(ValueError, reason) as raised:
+                    MODULE.load_api_key(args)
+                self.assertNotIn("DUMMY", str(raised.exception))
 
     def test_main_does_not_print_unreadable_api_key_value(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
