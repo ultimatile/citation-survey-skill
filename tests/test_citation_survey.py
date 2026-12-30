@@ -212,14 +212,19 @@ def run_main(argv: list[str]) -> tuple[int, str]:
     return exit_code, stderr.getvalue()
 
 
-def survey_without_key(
-    client: FakeClient, argv: tuple[str, ...] = ("citing", "--doi", "10.1/example")
+def run_survey(
+    client: FakeClient,
+    argv: tuple[str, ...] = ("citing", "--doi", "10.1/example"),
+    api_key: str = "",
 ) -> tuple[int, str, str]:
-    """Run the CLI on a fake client and return its exit code, stdout and stderr."""
+    """Run the CLI on a fake client and return its exit code, stdout and stderr.
+
+    `api_key` becomes OPENALEX_API_KEY. An empty one means that no key is given.
+    """
     stdout = io.StringIO()
     with (
         mock.patch.object(MODULE.httpx, "Client", return_value=client),
-        mock.patch.dict(os.environ, {"OPENALEX_API_KEY": ""}),
+        mock.patch.dict(os.environ, {"OPENALEX_API_KEY": api_key}),
         mock.patch.object(MODULE.time, "sleep"),
         redirect_stdout(stdout),
     ):
@@ -375,9 +380,7 @@ class CitationSurveyTests(unittest.TestCase):
 
     def test_main_names_the_unknown_arxiv_id(self) -> None:
         client = RecordingClient(status_code=404)
-        exit_code, _, stderr = survey_without_key(
-            client, ("citing", "--arxiv", "2303.99999")
-        )
+        exit_code, _, stderr = run_survey(client, ("citing", "--arxiv", "2303.99999"))
         self.assertEqual(exit_code, 1)
         self.assertIn("404", stderr)
         self.assertIn("10.48550/arXiv.2303.99999", stderr)
@@ -436,8 +439,35 @@ class CitationSurveyTests(unittest.TestCase):
             ],
         )
 
+    def test_fetch_with_key_stops_without_a_next_cursor(self) -> None:
+        payload = {
+            "meta": {"count": 2, "next_cursor": None},
+            "results": [{"id": work_id} for work_id in work_ids(2)],
+        }
+        client = RecordingClient(payload=payload)
+        self.assertEqual(fetch(client, api_params={"api_key": "secret"}), work_ids(2))
+        self.assertEqual(len(client.calls), 1)
+
+    def test_fetch_with_key_accepts_a_list_that_changes_between_pages(self) -> None:
+        ids = work_ids(400)
+        client = FakeOpenAlex(ids, later_ids=[*ids, "https://openalex.org/W999"])
+        self.assertEqual(
+            fetch(client, api_params={"api_key": "secret"}),
+            [*ids, "https://openalex.org/W999"],
+        )
+
+    def test_main_with_key_sends_it_with_every_list_request(self) -> None:
+        client = FakeOpenAlex(work_ids(284))
+        exit_code, stdout, _ = run_survey(client, api_key="secret")
+        self.assertEqual(exit_code, 0)
+        self.assertIn("Total: 284 papers", stdout)
+        self.assertEqual(
+            [(request["cursor"], request["api_key"]) for request in client.requests],
+            [("*", "secret"), ("after-200", "secret"), ("after-400", "secret")],
+        )
+
     def test_main_without_key_prints_every_work_past_the_first_page(self) -> None:
-        exit_code, stdout, stderr = survey_without_key(FakeOpenAlex(work_ids(284)))
+        exit_code, stdout, stderr = run_survey(FakeOpenAlex(work_ids(284)))
         self.assertEqual((exit_code, stderr), (0, ""))
         self.assertIn("Total: 284 papers", stdout)
         titles = re.findall(r"^  \[None\] (.*)$", stdout, re.MULTILINE)
@@ -452,7 +482,7 @@ class CitationSurveyTests(unittest.TestCase):
         ]
         for matching, max_results, expected_exit_code, text in cases:
             with self.subTest(matching=matching, max_results=max_results):
-                exit_code, stdout, stderr = survey_without_key(
+                exit_code, stdout, stderr = run_survey(
                     FakeOpenAlex(work_ids(matching)),
                     ("citing", "--doi", "10.1/example", "--max-results", max_results),
                 )
@@ -468,21 +498,22 @@ class CitationSurveyTests(unittest.TestCase):
         }
         for case, later_ids in cases.items():
             with self.subTest(case=case):
-                exit_code, _, stderr = survey_without_key(FakeOpenAlex(ids, later_ids))
+                exit_code, _, stderr = run_survey(FakeOpenAlex(ids, later_ids))
                 self.assertEqual(exit_code, 1)
                 self.assertIn("changed while it was being fetched", stderr)
 
     def test_main_prints_the_error_field_of_a_rejection(self) -> None:
-        payload = {"error": "Invalid or missing API key", "message": "Send an email."}
-        for status_code in (401, 403):
+        cases = {401: "Invalid or missing API key", 403: "Plan upgrade required"}
+        for status_code, reason in cases.items():
             with self.subTest(status_code=status_code):
+                payload = {"error": reason, "message": "Send an email."}
                 client = CannedClient(FakeResponse(status_code, payload))
-                exit_code, _, stderr = survey_without_key(client)
+                exit_code, _, stderr = run_survey(client)
                 self.assertEqual(exit_code, 1)
                 self.assertEqual(
                     stderr,
                     f"Error: OpenAlex rejected the request (HTTP {status_code}): "
-                    "Invalid or missing API key.\n",
+                    f"{reason}.\n",
                 )
 
     def test_main_reports_a_rejection_without_a_readable_reason(self) -> None:
@@ -500,7 +531,7 @@ class CitationSurveyTests(unittest.TestCase):
         for body in bodies:
             with self.subTest(body=body):
                 client = CannedClient(FakeResponse(403, body=body))
-                exit_code, _, stderr = survey_without_key(client)
+                exit_code, _, stderr = run_survey(client)
                 self.assertEqual(exit_code, 1)
                 self.assertEqual(
                     stderr, "Error: OpenAlex rejected the request (HTTP 403).\n"
@@ -515,7 +546,7 @@ class CitationSurveyTests(unittest.TestCase):
                 "list": [seed, broken],
             }.items():
                 with self.subTest(body=body, request=request):
-                    exit_code, _, stderr = survey_without_key(CannedClient(*responses))
+                    exit_code, _, stderr = run_survey(CannedClient(*responses))
                     self.assertEqual(exit_code, 1)
                     self.assertEqual(
                         stderr,
