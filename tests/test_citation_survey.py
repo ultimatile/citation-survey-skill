@@ -196,18 +196,20 @@ class CitationSurveyTests(unittest.TestCase):
     def test_main_does_not_print_unreadable_api_key_value(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             cases = {
-                str(Path(directory) / "DUMMY-KEY-123"): "No such file or directory",
-                directory: "Is a directory",
+                "missing file": str(Path(directory) / "DUMMY-KEY-123"),
+                "directory": directory,
             }
-            for value, reason in cases.items():
-                with self.subTest(reason=reason):
+            for case, value in cases.items():
+                with self.subTest(case=case):
+                    with self.assertRaises(OSError) as unreadable:
+                        Path(value).read_text(encoding="utf-8")
                     exit_code, stderr = run_main(
                         ["citing", "--doi", "10.1/example", "--api-key", value]
                     )
                     self.assertEqual(exit_code, 1)
                     self.assertIn("--api-key", stderr)
-                    self.assertIn(reason, stderr)
-                    self.assertNotIn(value, stderr)
+                    self.assertIn(str(unreadable.exception.strerror), stderr)
+                    self.assertNotIn(Path(value).name, stderr)
 
     def test_documented_options_match_parser(self) -> None:
         for document in ("SKILL.md", "README.md"):
