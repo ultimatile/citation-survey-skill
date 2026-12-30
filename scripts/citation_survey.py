@@ -29,7 +29,12 @@ import httpx
 BASE = "https://api.openalex.org"
 
 
-def resolve_openalex_id(client: httpx.Client, doi: str | None, arxiv_id: str | None, api_params: dict[str, str] | None = None) -> dict[str, Any]:
+def resolve_openalex_id(
+    client: httpx.Client,
+    doi: str | None,
+    arxiv_id: str | None,
+    api_params: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """Resolve a paper to its OpenAlex record."""
     extra = api_params or {}
     if not doi and arxiv_id:
@@ -65,7 +70,12 @@ def fetch_related_works(
         raise ValueError(f"Unknown direction: {direction}")
 
     for _ in range(max_pages):
-        params = {"filter": filter_key, "per-page": per_page, "cursor": cursor, **api_params}
+        params = {
+            "filter": filter_key,
+            "per-page": per_page,
+            "cursor": cursor,
+            **api_params,
+        }
         r = client.get(f"{BASE}/works", params=params)
         r.raise_for_status()
         payload = r.json()
@@ -123,15 +133,30 @@ def print_record(rec: dict[str, Any], verbose: bool = False) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Survey citing/referenced papers via OpenAlex")
-    parser.add_argument("direction", choices=["citing", "refs"], help="citing: papers that cite this work. refs: references of this work")
+    parser = argparse.ArgumentParser(
+        description="Survey citing/referenced papers via OpenAlex"
+    )
+    parser.add_argument(
+        "direction",
+        choices=["citing", "refs"],
+        help="citing: papers that cite this work. refs: references of this work",
+    )
     parser.add_argument("--doi", help="DOI of the seed paper")
-    parser.add_argument("--arxiv", help="Bare arXiv ID of the seed paper, e.g. 2303.06496")
-    parser.add_argument("--filter", help="Comma-separated keywords to filter results by title/abstract")
-    parser.add_argument("--max-results", type=int, default=2000, help="Maximum number of results")
+    parser.add_argument(
+        "--arxiv", help="Bare arXiv ID of the seed paper, e.g. 2303.06496"
+    )
+    parser.add_argument(
+        "--filter", help="Comma-separated keywords to filter results by title/abstract"
+    )
+    parser.add_argument(
+        "--max-results", type=int, default=2000, help="Maximum number of results"
+    )
     parser.add_argument("--output", help="Output file (JSON)")
     parser.add_argument("--verbose", action="store_true", help="Show abstracts")
-    parser.add_argument("--api-key", help="File containing OpenAlex API key (default: env OPENALEX_API_KEY)")
+    parser.add_argument(
+        "--api-key",
+        help="File containing OpenAlex API key (default: env OPENALEX_API_KEY)",
+    )
     return parser
 
 
@@ -187,7 +212,13 @@ def run(args: argparse.Namespace) -> int:
         print(f"  Cited by: {seed.get('cited_by_count')}")
         print()
 
-        works = fetch_related_works(client, seed_id, args.direction, max_results=args.max_results, api_params=api_params)
+        works = fetch_related_works(
+            client,
+            seed_id,
+            args.direction,
+            max_results=args.max_results,
+            api_params=api_params,
+        )
 
     records = [to_record(w) for w in works]
 
