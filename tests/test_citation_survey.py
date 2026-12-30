@@ -129,7 +129,8 @@ class FakeOpenAlex(FakeClient):
         size = params["per-page"]
         by_cursor = "cursor" in params
         if by_cursor:
-            start = 0 if params["cursor"] == "*" else int(params["cursor"])
+            cursor = params["cursor"]
+            start = 0 if cursor == "*" else int(cursor.removeprefix("after-"))
             if start > 0 and "api_key" not in params:
                 return FakeResponse(
                     401, {"error": "API key required for cursor paging"}, url=url
@@ -141,10 +142,10 @@ class FakeOpenAlex(FakeClient):
         batch = self.ids[start : start + size]
         meta: dict[str, Any] = {"count": len(self.ids)}
         if by_cursor:
-            meta["next_cursor"] = str(start + size) if batch else None
+            meta["next_cursor"] = f"after-{start + size}" if batch else None
         if self.later_ids is not None:
             self.ids = self.later_ids
-        works = [{"id": work_id} for work_id in batch]
+        works = [{"id": work_id, "title": work_id} for work_id in batch]
         return FakeResponse(200, {"meta": meta, "results": works}, url=url)
 
 
@@ -431,7 +432,7 @@ class CitationSurveyTests(unittest.TestCase):
                     "cursor": cursor,
                     "api_key": "secret",
                 }
-                for cursor in ("*", "200", "400", "600")
+                for cursor in ("*", "after-200", "after-400", "after-600")
             ],
         )
 
@@ -439,17 +440,24 @@ class CitationSurveyTests(unittest.TestCase):
         exit_code, stdout, stderr = survey_without_key(FakeOpenAlex(work_ids(284)))
         self.assertEqual((exit_code, stderr), (0, ""))
         self.assertIn("Total: 284 papers", stdout)
-        self.assertEqual(stdout.count("    DOI: "), 284)
+        titles = re.findall(r"^  \[None\] (.*)$", stdout, re.MULTILINE)
+        self.assertEqual(titles, work_ids(284))
 
     def test_main_without_key_fails_only_past_10000_works(self) -> None:
-        for max_results, expected_exit_code in (("10000", 0), ("10001", 1)):
-            with self.subTest(max_results=max_results):
-                exit_code, _, stderr = survey_without_key(
-                    FakeOpenAlex(work_ids(10_001)),
+        cases = [
+            # (matching works, --max-results, exit code, printed text)
+            (10_001, "10000", 0, "Total: 10000 papers"),
+            (10_000, "10001", 0, "Total: 10000 papers"),
+            (10_001, "10001", 1, "HTTP 400"),
+        ]
+        for matching, max_results, expected_exit_code, text in cases:
+            with self.subTest(matching=matching, max_results=max_results):
+                exit_code, stdout, stderr = survey_without_key(
+                    FakeOpenAlex(work_ids(matching)),
                     ("citing", "--doi", "10.1/example", "--max-results", max_results),
                 )
                 self.assertEqual(exit_code, expected_exit_code)
-                self.assertEqual("HTTP 400" in stderr, expected_exit_code == 1)
+                self.assertIn(text, stdout if expected_exit_code == 0 else stderr)
 
     def test_main_reports_a_list_that_changes_between_pages(self) -> None:
         ids = work_ids(400)
@@ -509,7 +517,11 @@ class CitationSurveyTests(unittest.TestCase):
                 with self.subTest(body=body, request=request):
                     exit_code, _, stderr = survey_without_key(CannedClient(*responses))
                     self.assertEqual(exit_code, 1)
-                    self.assertIn("OpenAlex returned a response that is not", stderr)
+                    self.assertEqual(
+                        stderr,
+                        "Error: OpenAlex returned a response that is not valid JSON. "
+                        "Try again.\n",
+                    )
 
 
 if __name__ == "__main__":

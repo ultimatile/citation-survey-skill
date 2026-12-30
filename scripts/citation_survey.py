@@ -108,7 +108,7 @@ def fetch_related_works(
             # A change to the list can move works across a page boundary, so that
             # they repeat or go missing. A change that alters neither the count nor
             # repeats a work goes unnoticed. A cursor continues from the last work
-            # returned, so it has no page boundary to cross.
+            # returned, so there a work added or removed elsewhere shifts nothing.
             counts.add(meta["count"])
             if len(counts) > 1 or len({work["id"] for work in results}) < len(results):
                 raise ValueError(
