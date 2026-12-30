@@ -49,7 +49,7 @@ When a change touches several of these, take the type from the first that applie
 
 ## Version
 
-The plugin version is `version` in `.claude-plugin/marketplace.json`.
+The version is `metadata.version` in `.claude-plugin/marketplace.json`.
 Its form is `YYYY.M.N`: the year and month of the bump, the month without a leading zero, and a number that starts at 1 each month.
 
 A PR that changes `SKILL.md` or the behavior of `scripts/` also sets the next version.
