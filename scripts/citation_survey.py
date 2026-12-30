@@ -155,16 +155,28 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--verbose", action="store_true", help="Show abstracts")
     parser.add_argument(
         "--api-key",
-        help="File containing OpenAlex API key (default: env OPENALEX_API_KEY)",
+        help="File that holds only the OpenAlex API key (default: env OPENALEX_API_KEY)",
     )
     return parser
 
 
 def load_api_key(args: argparse.Namespace) -> str | None:
     if args.api_key:
-        api_key = Path(args.api_key).read_text(encoding="utf-8").strip()
+        try:
+            api_key = Path(args.api_key).read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            # The value is left out of the message because it may be the key itself.
+            raise ValueError(
+                f"Could not read the file given to --api-key: {exc.strerror}. "
+                "The option takes the path of a file that holds only the key, not the key itself."
+            ) from exc
         if not api_key:
             raise ValueError("API key file is empty.")
+        if len(api_key.split()) > 1:
+            raise ValueError(
+                "The file given to --api-key must hold only the key, "
+                "but whitespace splits its content into several parts."
+            )
         return api_key
     return os.environ.get("OPENALEX_API_KEY")
 
