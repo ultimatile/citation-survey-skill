@@ -68,7 +68,8 @@ def fetch_related_works(
 ) -> list[dict[str, Any]]:
     """Fetch citing or referenced works.
 
-    Raises ValueError if the list of works changes while it is fetched by page number.
+    Without a key, raises ValueError if the number of works that OpenAlex reports
+    differs between pages, or if a work is returned twice.
     """
     api_params = api_params or {}
     results: list[dict[str, Any]] = []
@@ -104,8 +105,10 @@ def fetch_related_works(
             has_more = bool(next_cursor)
             position = {"cursor": next_cursor}
         else:
-            # A change to the list shifts the works on later pages. A cursor
-            # continues after the last work instead, so it needs no such check.
+            # A change to the list can move works across a page boundary, so that
+            # they repeat or go missing. A change that alters neither the count nor
+            # repeats a work goes unnoticed. A cursor continues from the last work
+            # returned, so it has no page boundary to cross.
             counts.add(meta["count"])
             if len(counts) > 1 or len({work["id"] for work in results}) < len(results):
                 raise ValueError(

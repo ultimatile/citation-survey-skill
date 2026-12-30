@@ -107,7 +107,10 @@ class RecordingClient(FakeClient):
 
 
 class FakeOpenAlex(FakeClient):
-    """Pages through a list of works by OpenAlex's rules, and records the list requests.
+    """Pages through a list of works, and records the list requests.
+
+    Like OpenAlex, it refuses a second cursor page without a key, and page numbers
+    past 10,000 works. Its cursor is an offset, unlike OpenAlex's.
 
     Any other request gets the seed work. After the first page, the list becomes
     `later_ids` if that is given.
@@ -436,6 +439,7 @@ class CitationSurveyTests(unittest.TestCase):
         exit_code, stdout, stderr = survey_without_key(FakeOpenAlex(work_ids(284)))
         self.assertEqual((exit_code, stderr), (0, ""))
         self.assertIn("Total: 284 papers", stdout)
+        self.assertEqual(stdout.count("    DOI: "), 284)
 
     def test_main_without_key_fails_only_past_10000_works(self) -> None:
         for max_results, expected_exit_code in (("10000", 0), ("10001", 1)):
