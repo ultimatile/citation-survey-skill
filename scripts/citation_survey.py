@@ -28,6 +28,8 @@ import httpx
 
 BASE = "https://api.openalex.org"
 MAX_ATTEMPTS = 5
+# Without a key, OpenAlex returns at most this many works of a list.
+KEYLESS_LIMIT = 10_000
 
 
 def get_json(client: httpx.Client, url: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -90,13 +92,14 @@ def fetch_related_works(
     """Fetch citing or referenced works.
 
     Without a key, raises ValueError if the number of works that OpenAlex reports
-    differs between pages, or if a work is returned twice.
+    differs between pages, if a work is returned twice, or if both that number and
+    `max_results` are above KEYLESS_LIMIT.
     """
     api_params = api_params or {}
     results: list[dict[str, Any]] = []
     max_pages = (max_results + per_page - 1) // per_page
     # Without a key, OpenAlex refuses to follow a cursor past the first page.
-    # Page numbers need no key, but OpenAlex refuses them past 10,000 works.
+    # Page numbers need no key, but OpenAlex refuses them past KEYLESS_LIMIT.
     use_cursor = "api_key" in api_params
     position: dict[str, Any] = {"cursor": "*"} if use_cursor else {"page": 1}
     counts: set[int] = set()
@@ -133,6 +136,13 @@ def fetch_related_works(
                 raise ValueError(
                     "The list of works on OpenAlex changed while it was being fetched, "
                     "so works may be missing or repeated. Run the command again."
+                )
+            if meta["count"] > KEYLESS_LIMIT and max_results > KEYLESS_LIMIT:
+                raise ValueError(
+                    f"OpenAlex lists {meta['count']:,} matching works, but without an "
+                    f"API key it returns only the first {KEYLESS_LIMIT:,}. "
+                    f"Set --max-results to {KEYLESS_LIMIT} or less, or give a key: "
+                    "a key file with --api-key, or the key itself in OPENALEX_API_KEY."
                 )
             has_more = page * per_page < meta["count"]
             position = {"page": page + 1}
