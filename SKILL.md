@@ -17,7 +17,7 @@ All paths below are relative to this skill's base directory. Construct the full 
 
 ## Usage
 
-Allow each command below 10 minutes, for example with `timeout: 600000` in Claude Code's Bash tool.
+Give each command below a time limit of 10 minutes, for example with `timeout: 600000` in Claude Code's Bash tool.
 A survey can take several minutes when OpenAlex is slow, because the script repeats some requests (see Notes).
 
 ### Find papers that cite a given work
@@ -86,7 +86,7 @@ To use a key, set the `OPENALEX_API_KEY` environment variable or pass a key file
 
 - Uses OpenAlex API (free tier available)
 - Rate limiting: 0.15s delay between paginated requests
-- After HTTP 504, a body that is not valid JSON, or a list that OpenAlex marks as incomplete, the script repeats the request. If this happens 5 times in a row, which takes about a minute, the survey ends with an error and without partial results
+- After HTTP 504, HTTP 200 with a body that is not valid JSON, or a list that OpenAlex marks as incomplete, the script repeats the request. If this happens 5 times in a row, which can take about a minute, the survey ends with an error and without partial results
 - Network, timeout, and HTTP errors are reported as short user-facing messages instead of Python tracebacks
 - Abstract reconstruction from inverted index (OpenAlex format)
 - `--arxiv <ARXIV_ID>` is looked up as the DOI `10.48550/arXiv.<ARXIV_ID>`

@@ -163,16 +163,21 @@ class CannedClient(FakeClient):
 
 
 class InterruptedOpenAlex(FakeOpenAlex):
-    """A FakeOpenAlex that answers its second list request with the given response."""
+    """A FakeOpenAlex that fails after the first list request.
 
-    def __init__(self, ids: list[str], response: FakeResponse) -> None:
+    It answers the next `times` list requests with the given response.
+    """
+
+    def __init__(self, ids: list[str], response: FakeResponse, times: int) -> None:
         super().__init__(ids)
         self.response = response
+        self.times = times
 
     def get(self, url: str, params: dict[str, Any]) -> FakeResponse:
         response = super().get(url, params)
-        is_second_list_request = url.endswith("/works") and len(self.requests) == 2
-        return self.response if is_second_list_request else response
+        if url.endswith("/works") and 2 <= len(self.requests) <= 1 + self.times:
+            return self.response
+        return response
 
 
 def load_module():
@@ -673,12 +678,32 @@ class CitationSurveyTests(unittest.TestCase):
                 with self.subTest(api_params=api_params, body=response.body):
                     smooth = FakeOpenAlex(work_ids(450))
                     fetch(smooth, api_params=api_params)
-                    client = InterruptedOpenAlex(work_ids(450), response)
+                    client = InterruptedOpenAlex(work_ids(450), response, times=1)
                     self.assertEqual(
                         fetch(client, api_params=api_params), work_ids(450)
                     )
                     first, second, *rest = smooth.requests
                     self.assertEqual(client.requests, [first, second, second, *rest])
+
+    def test_main_prints_no_works_if_a_later_page_stays_unfinished(self) -> None:
+        for api_key in ("", "secret"):
+            for response in (HTTP_504, CUT_OFF, INCOMPLETE_LIST):
+                with self.subTest(api_key=api_key, body=response.body):
+                    client = InterruptedOpenAlex(work_ids(450), response, times=5)
+                    exit_code, stdout, stderr = run_survey(client, api_key=api_key)
+                    self.assertEqual(exit_code, 1)
+                    self.assertIn("no complete response in 5 attempts", stderr)
+                    self.assertNotIn("Total:", stdout)
+                    self.assertNotIn(work_ids(1)[0], stdout)
+
+    def test_main_does_not_repeat_a_request_that_times_out(self) -> None:
+        timeout = FakeTimeoutException("slow", request=FakeRequest())
+        client = FakeClient()
+        client.get = mock.Mock(side_effect=timeout)
+        exit_code, _, stderr = run_survey(client)
+        self.assertEqual(exit_code, 1)
+        self.assertIn("Timed out", stderr)
+        client.get.assert_called_once()
 
 
 if __name__ == "__main__":
