@@ -288,6 +288,10 @@ def run_survey(
     return exit_code, stdout.getvalue(), stderr
 
 
+def survey_argv(max_results: int, direction: str = "citing") -> tuple[str, ...]:
+    return (direction, "--doi", "10.1/example", "--max-results", str(max_results))
+
+
 def read_section(document: str, heading: str) -> str:
     """Return the text under a level-2 heading of a document in the repository root.
 
@@ -532,18 +536,64 @@ class CitationSurveyTests(unittest.TestCase):
     def test_main_without_key_fails_only_past_10000_works(self) -> None:
         cases = [
             # (matching works, --max-results, exit code, printed text)
-            (10_001, "10000", 0, "Total: 10000 papers"),
-            (10_000, "10001", 0, "Total: 10000 papers"),
-            (10_001, "10001", 1, "HTTP 400"),
+            (10_001, 10_000, 0, "Total: 10000 papers"),
+            (10_000, 10_001, 0, "Total: 10000 papers"),
+            (10_001, 10_001, 1, "returns only the first 10,000"),
         ]
         for matching, max_results, expected_exit_code, text in cases:
             with self.subTest(matching=matching, max_results=max_results):
                 exit_code, stdout, stderr = run_survey(
-                    FakeOpenAlex(work_ids(matching)),
-                    ("citing", "--doi", "10.1/example", "--max-results", max_results),
+                    FakeOpenAlex(work_ids(matching)), survey_argv(max_results)
                 )
                 self.assertEqual(exit_code, expected_exit_code)
                 self.assertIn(text, stdout if expected_exit_code == 0 else stderr)
+
+    def test_main_without_key_names_the_limit_after_one_list_request(self) -> None:
+        cases = [
+            # (direction, matching works, --max-results, printed number of works)
+            ("citing", 10_001, 10_001, "10,001"),
+            ("refs", 10_001, 10_001, "10,001"),
+            ("citing", 10_002, 20_000, "10,002"),
+        ]
+        for direction, matching, max_results, printed in cases:
+            with self.subTest(direction=direction, matching=matching):
+                client = FakeOpenAlex(work_ids(matching))
+                exit_code, stdout, stderr = run_survey(
+                    client, survey_argv(max_results, direction)
+                )
+                self.assertEqual(exit_code, 1)
+                self.assertEqual(
+                    stderr,
+                    f"Error: OpenAlex lists {printed} matching works, but without an "
+                    "API key it returns only the first 10,000. Set --max-results to "
+                    "10000 or less, or give a key: a key file with --api-key, or the "
+                    "key itself in OPENALEX_API_KEY.\n",
+                )
+                self.assertEqual(len(client.requests), 1)
+                self.assertNotIn("Total:", stdout)
+                self.assertNotIn(work_ids(1)[0], stdout)
+
+    def test_main_without_key_names_the_limit_if_the_first_page_is_empty(self) -> None:
+        empty_page = FakeResponse(200, {"meta": {"count": 10_001}, "results": []})
+        exit_code, stdout, stderr = run_survey(
+            CannedClient(SEED, empty_page), survey_argv(10_001)
+        )
+        self.assertEqual(exit_code, 1)
+        self.assertIn("returns only the first 10,000", stderr)
+        self.assertNotIn("Total:", stdout)
+
+    def test_main_with_key_prints_more_than_10000_works(self) -> None:
+        exit_code, stdout, stderr = run_survey(
+            FakeOpenAlex(work_ids(10_001)), survey_argv(10_001), api_key="secret"
+        )
+        self.assertEqual((exit_code, stderr), (0, ""))
+        self.assertIn("Total: 10001 papers", stdout)
+
+    def test_main_without_key_reports_a_list_that_grows_past_10000_works(self) -> None:
+        client = FakeOpenAlex(work_ids(10_000), later_ids=work_ids(10_001))
+        exit_code, _, stderr = run_survey(client, survey_argv(10_001))
+        self.assertEqual(exit_code, 1)
+        self.assertIn("changed while it was being fetched", stderr)
 
     def test_main_reports_a_list_that_changes_between_pages(self) -> None:
         ids = work_ids(400)
