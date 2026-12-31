@@ -99,7 +99,7 @@ def fetch_related_works(
     results: list[dict[str, Any]] = []
     max_pages = (max_results + per_page - 1) // per_page
     # Without a key, OpenAlex refuses to follow a cursor past the first page.
-    # Page numbers need no key, but OpenAlex refuses them past KEYLESS_LIMIT.
+    # Page numbers need no key, but OpenAlex refuses them past KEYLESS_LIMIT works.
     use_cursor = "api_key" in api_params
     position: dict[str, Any] = {"cursor": "*"} if use_cursor else {"page": 1}
     counts: set[int] = set()
