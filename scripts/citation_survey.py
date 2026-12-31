@@ -27,16 +27,39 @@ from typing import Any
 import httpx
 
 BASE = "https://api.openalex.org"
+MAX_ATTEMPTS = 5
 
 
-def decode_body(response: httpx.Response) -> dict[str, Any]:
-    """Return the JSON body of a response, or raise ValueError if it is not JSON."""
-    try:
-        return response.json()
-    except ValueError as exc:
-        raise ValueError(
-            "OpenAlex returned a response that is not valid JSON. Try again."
-        ) from exc
+def get_json(client: httpx.Client, url: str, params: dict[str, Any]) -> dict[str, Any]:
+    """Send a GET request and return the JSON body of the response.
+
+    OpenAlex can stop working on a slow response. The request is repeated after the
+    signs of that: HTTP 504, a body that is not valid JSON, and a list that is marked
+    by `meta.timed_out` because it lacks works. Raises ValueError if every attempt
+    ends this way. Other HTTP errors are raised at once.
+    """
+    failure = ""
+    for attempt in range(MAX_ATTEMPTS):
+        if attempt > 0:
+            time.sleep(2 ** (attempt - 1))
+        response = client.get(url, params=params)
+        if response.status_code == 504:
+            failure = "HTTP 504"
+            continue
+        response.raise_for_status()
+        try:
+            body = response.json()
+        except ValueError:
+            failure = "a body that is not valid JSON"
+            continue
+        if body.get("meta", {}).get("timed_out"):
+            failure = "a list marked as incomplete"
+            continue
+        return body
+    raise ValueError(
+        f"OpenAlex returned no complete response in {MAX_ATTEMPTS} attempts "
+        f"(last attempt: {failure}). Try again later."
+    )
 
 
 def resolve_openalex_id(
@@ -53,9 +76,7 @@ def resolve_openalex_id(
         doi = f"10.48550/arXiv.{arxiv_id}"
     if not doi:
         raise ValueError("Provide --doi or --arxiv")
-    r = client.get(f"{BASE}/works/https://doi.org/{doi}", params=extra)
-    r.raise_for_status()
-    return decode_body(r)
+    return get_json(client, f"{BASE}/works/https://doi.org/{doi}", extra)
 
 
 def fetch_related_works(
@@ -94,9 +115,7 @@ def fetch_related_works(
             **position,
             **api_params,
         }
-        r = client.get(f"{BASE}/works", params=params)
-        r.raise_for_status()
-        payload = decode_body(r)
+        payload = get_json(client, f"{BASE}/works", params)
         batch = payload.get("results", [])
         results.extend(batch)
         meta = payload.get("meta", {})

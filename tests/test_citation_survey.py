@@ -150,14 +150,34 @@ class FakeOpenAlex(FakeClient):
 
 
 class CannedClient(FakeClient):
-    """Answers the GETs with the given responses, in order."""
+    """Answers the GETs with the given responses, in order, and records the requests."""
 
     def __init__(self, *responses: FakeResponse) -> None:
         super().__init__()
         self.responses = list(responses)
+        self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def get(self, url: str, params: dict[str, Any]) -> FakeResponse:
+        self.calls.append((url, dict(params)))
         return self.responses.pop(0)
+
+
+class InterruptedOpenAlex(FakeOpenAlex):
+    """A FakeOpenAlex that fails after the first list request.
+
+    It answers the next `times` list requests with the given response.
+    """
+
+    def __init__(self, ids: list[str], response: FakeResponse, times: int) -> None:
+        super().__init__(ids)
+        self.response = response
+        self.times = times
+
+    def get(self, url: str, params: dict[str, Any]) -> FakeResponse:
+        response = super().get(url, params)
+        if url.endswith("/works") and 2 <= len(self.requests) <= 1 + self.times:
+            return self.response
+        return response
 
 
 def load_module():
@@ -197,6 +217,39 @@ def work_ids(count: int) -> list[str]:
     return [f"https://openalex.org/W{number}" for number in range(1, count + 1)]
 
 
+# The complete responses to the two requests of a survey that finds one work.
+SEED = FakeResponse(200, {"id": SEED_ID, "title": "Seed"})
+PAGE = FakeResponse(200, {"meta": {"count": 1}, "results": [{"id": work_ids(1)[0]}]})
+
+SEED_CALL = ("https://api.openalex.org/works/https://doi.org/10.1/example", {})
+LIST_CALL = (
+    "https://api.openalex.org/works",
+    {"filter": f"cites:{SEED_ID}", "per-page": 200, "page": 1},
+)
+
+HTTP_504 = FakeResponse(504)
+CUT_OFF = FakeResponse(200, body=b'{"results": [')
+CUT_OFF_IN_CHARACTER = FakeResponse(200, body=b'{"title": "\xe3\x81')
+INCOMPLETE_LIST = FakeResponse(
+    200,
+    {
+        "meta": {"count": 1, "next_cursor": "after-1", "timed_out": True},
+        "results": [{"id": "https://openalex.org/W999"}],
+    },
+)
+
+# (request that gets the response, response, how the error message names it)
+UNFINISHED = [
+    ("seed", HTTP_504, "HTTP 504"),
+    ("seed", CUT_OFF, "a body that is not valid JSON"),
+    ("seed", CUT_OFF_IN_CHARACTER, "a body that is not valid JSON"),
+    ("list", HTTP_504, "HTTP 504"),
+    ("list", CUT_OFF, "a body that is not valid JSON"),
+    ("list", CUT_OFF_IN_CHARACTER, "a body that is not valid JSON"),
+    ("list", INCOMPLETE_LIST, "a list marked as incomplete"),
+]
+
+
 def fetch(client: FakeClient, direction: str = "citing", **options: Any) -> list[str]:
     """Return the IDs that fetch_related_works finds, without its pauses."""
     with mock.patch.object(MODULE.time, "sleep"):
@@ -216,16 +269,19 @@ def run_survey(
     client: FakeClient,
     argv: tuple[str, ...] = ("citing", "--doi", "10.1/example"),
     api_key: str = "",
+    pauses: list[float] | None = None,
 ) -> tuple[int, str, str]:
     """Run the CLI on a fake client and return its exit code, stdout and stderr.
 
     `api_key` becomes OPENALEX_API_KEY. An empty one means that no key is given.
+    The script does not pause. The pauses it asks for are added to `pauses`.
     """
     stdout = io.StringIO()
+    asked = [] if pauses is None else pauses
     with (
         mock.patch.object(MODULE.httpx, "Client", return_value=client),
         mock.patch.dict(os.environ, {"OPENALEX_API_KEY": api_key}),
-        mock.patch.object(MODULE.time, "sleep"),
+        mock.patch.object(MODULE.time, "sleep", side_effect=asked.append),
         redirect_stdout(stdout),
     ):
         exit_code, stderr = run_main(list(argv))
@@ -537,22 +593,117 @@ class CitationSurveyTests(unittest.TestCase):
                     stderr, "Error: OpenAlex rejected the request (HTTP 403).\n"
                 )
 
-    def test_main_reports_a_body_that_is_not_json(self) -> None:
-        seed = FakeResponse(200, {"id": SEED_ID})
-        for body in (b'{"results": [', b'{"title": "\xe3\x81'):
-            broken = FakeResponse(200, body=body)
-            for request, responses in {
-                "seed": [broken],
-                "list": [seed, broken],
-            }.items():
-                with self.subTest(body=body, request=request):
-                    exit_code, _, stderr = run_survey(CannedClient(*responses))
-                    self.assertEqual(exit_code, 1)
-                    self.assertEqual(
-                        stderr,
-                        "Error: OpenAlex returned a response that is not valid JSON. "
-                        "Try again.\n",
+    def run_survey_with(
+        self,
+        request: str,
+        responses: list[FakeResponse],
+        calls: list[tuple[str, dict[str, Any]]],
+        pauses: list[float],
+    ) -> tuple[int, str, str]:
+        """Run a survey whose seed or list request first gets the given responses.
+
+        Any request after them gets a complete response. Checks which requests the
+        survey sends and which pauses it makes, and returns what run_survey returns.
+        """
+        if request == "seed":
+            client = CannedClient(*responses, SEED, PAGE)
+        else:
+            client = CannedClient(SEED, *responses, PAGE)
+        made: list[float] = []
+        result = run_survey(client, pauses=made)
+        self.assertEqual(client.calls, calls)
+        self.assertEqual(made, pauses)
+        return result
+
+    def test_main_recovers_from_four_unfinished_responses(self) -> None:
+        calls = {
+            "seed": [SEED_CALL] * 5 + [LIST_CALL],
+            "list": [SEED_CALL] + [LIST_CALL] * 5,
+        }
+        for request, response, _ in UNFINISHED:
+            with self.subTest(request=request, body=response.body):
+                exit_code, stdout, stderr = self.run_survey_with(
+                    request, [response] * 4, calls[request], [1, 2, 4, 8]
+                )
+                self.assertEqual((exit_code, stderr), (0, ""))
+                self.assertIn("Total: 1 papers", stdout)
+
+    def test_main_gives_up_after_five_unfinished_responses(self) -> None:
+        calls = {"seed": [SEED_CALL] * 5, "list": [SEED_CALL] + [LIST_CALL] * 5}
+        for request, response, reason in UNFINISHED:
+            with self.subTest(request=request, body=response.body):
+                exit_code, _, stderr = self.run_survey_with(
+                    request, [response] * 5, calls[request], [1, 2, 4, 8]
+                )
+                self.assertEqual(exit_code, 1)
+                self.assertEqual(
+                    stderr,
+                    "Error: OpenAlex returned no complete response in 5 attempts "
+                    f"(last attempt: {reason}). Try again later.\n",
+                )
+
+    def test_main_names_the_last_unfinished_response(self) -> None:
+        cases = [
+            ([CUT_OFF] * 4 + [HTTP_504], "HTTP 504"),
+            ([INCOMPLETE_LIST] * 4 + [CUT_OFF], "a body that is not valid JSON"),
+            ([HTTP_504] * 4 + [INCOMPLETE_LIST], "a list marked as incomplete"),
+        ]
+        for responses, reason in cases:
+            with self.subTest(reason=reason):
+                _, _, stderr = run_survey(CannedClient(SEED, *responses))
+                self.assertIn(f"(last attempt: {reason})", stderr)
+
+    def test_main_sends_a_request_once_after_another_http_error(self) -> None:
+        calls = {"seed": [SEED_CALL], "list": [SEED_CALL, LIST_CALL]}
+        for status_code in (400, 401, 403, 404, 429, 500, 502, 503):
+            for request in ("seed", "list"):
+                with self.subTest(status_code=status_code, request=request):
+                    exit_code, _, _ = self.run_survey_with(
+                        request, [FakeResponse(status_code)], calls[request], []
                     )
+                    self.assertEqual(exit_code, 1)
+
+    def test_fetch_accepts_a_list_that_is_marked_as_complete(self) -> None:
+        payload = {
+            "meta": {"count": 1, "timed_out": False},
+            "results": [{"id": work_ids(1)[0]}],
+        }
+        client = RecordingClient(payload=payload)
+        self.assertEqual(fetch(client), work_ids(1))
+        self.assertEqual(len(client.calls), 1)
+
+    def test_fetch_continues_after_an_unfinished_second_page(self) -> None:
+        for api_params in ({}, {"api_key": "secret"}):
+            for response in (HTTP_504, CUT_OFF, INCOMPLETE_LIST):
+                with self.subTest(api_params=api_params, body=response.body):
+                    smooth = FakeOpenAlex(work_ids(450))
+                    fetch(smooth, api_params=api_params)
+                    client = InterruptedOpenAlex(work_ids(450), response, times=1)
+                    self.assertEqual(
+                        fetch(client, api_params=api_params), work_ids(450)
+                    )
+                    first, second, *rest = smooth.requests
+                    self.assertEqual(client.requests, [first, second, second, *rest])
+
+    def test_main_prints_no_works_if_a_later_page_stays_unfinished(self) -> None:
+        for api_key in ("", "secret"):
+            for response in (HTTP_504, CUT_OFF, INCOMPLETE_LIST):
+                with self.subTest(api_key=api_key, body=response.body):
+                    client = InterruptedOpenAlex(work_ids(450), response, times=5)
+                    exit_code, stdout, stderr = run_survey(client, api_key=api_key)
+                    self.assertEqual(exit_code, 1)
+                    self.assertIn("no complete response in 5 attempts", stderr)
+                    self.assertNotIn("Total:", stdout)
+                    self.assertNotIn(work_ids(1)[0], stdout)
+
+    def test_main_does_not_repeat_a_request_that_times_out(self) -> None:
+        timeout = FakeTimeoutException("slow", request=FakeRequest())
+        client = FakeClient()
+        client.get = mock.Mock(side_effect=timeout)
+        exit_code, _, stderr = run_survey(client)
+        self.assertEqual(exit_code, 1)
+        self.assertIn("Timed out", stderr)
+        client.get.assert_called_once()
 
 
 if __name__ == "__main__":
